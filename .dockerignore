@@ -10,3 +10,5 @@ venv/
 *.session-journal
 bench/
 tests/
+.pytest_cache
+.railway
