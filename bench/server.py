@@ -101,4 +101,4 @@ main.files_col = Files()
 with open(f"/tmp/bench-{port}.sha", "w") as f:
     import hashlib
     f.write(hashlib.sha256(DATA).hexdigest())
-uvicorn.run(main.app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
+uvicorn.run(main.app, host=os.getenv("HOST", "127.0.0.1"), port=port, log_level="warning", access_log=False)
