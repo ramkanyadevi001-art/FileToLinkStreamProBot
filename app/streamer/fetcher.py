@@ -95,6 +95,13 @@ class Fetcher:
         task.add_done_callback(done)
         return task
 
+    async def close(self):
+        """Stop part downloads still running at shutdown."""
+        tasks = list(self._inflight.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     # ── parts ───────────────────────────────────────────────────────
     async def part(self, media: Media, index: int) -> bytes:
         key = (media.id, index)
