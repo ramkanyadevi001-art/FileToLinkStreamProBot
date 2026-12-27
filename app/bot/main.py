@@ -185,7 +185,7 @@ def register_handlers(bot):
 
     @bot.on(events.CallbackQuery(pattern=b'del_'))
     async def delete_callback(event):
-        short_code = event.data.decode().split("_")[1]
+        short_code = event.data.decode().split("_", 1)[1]
         file_data = await files_col.find_one({"short_code": short_code})
         if file_data and file_data['uploader_id'] == event.sender_id:
             await files_col.delete_one({"short_code": short_code})

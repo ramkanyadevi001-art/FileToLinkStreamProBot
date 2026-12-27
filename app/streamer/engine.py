@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import secrets
 import time
 import unicodedata
 from urllib.parse import quote
@@ -8,13 +9,21 @@ from fastapi import Request, HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 from app.database.connection import settings
+from app.security import client_ip, may_render_inline
 from app.streamer.fetcher import Fetcher, Media
 from app.streamer.transfers import registry
 
 logger = logging.getLogger(__name__)
 
 _fetcher = None
-_remux_active = 0
+_ffmpeg_active = 0
+
+# Lets this process's own FFmpeg/ffprobe read files over HTTP without using visitor slots
+INTERNAL_HEADER = "x-internal-token"
+INTERNAL_TOKEN = secrets.token_hex(16)
+
+COPYABLE_AUDIO = {"aac", "mp3", "opus"}
+MAX_SUBTITLE_BYTES = 8 * 1024 * 1024
 
 
 def get_fetcher(client) -> Fetcher:
@@ -66,8 +75,14 @@ def parse_range(header: str, size: int):
 
 
 # ─── Streaming Response ─────────────────────────────────────────────────────────
-async def _body(fetcher, media, start, end, short_code, tid):
-    transfer = registry.begin(short_code, tid, start, end, media.size)
+async def close_fetcher():
+    if _fetcher:
+        await _fetcher.close()
+
+
+async def _body(fetcher, media, start, end, short_code, tid, ip, internal):
+    # FFmpeg's own reads are not visitor transfers
+    transfer = None if internal else registry.begin(short_code, tid, start, end, media.size, ip)
     parts = fetcher.iter_range(media, start, end, _parallel())
     try:
         while True:
@@ -77,13 +92,15 @@ async def _body(fetcher, media, start, end, short_code, tid):
             except StopAsyncIteration:
                 break
             ready = time.monotonic()
-            transfer.telegram_wait += ready - waited
             yield chunk  # resumes once the socket has room (backpressure)
-            transfer.client_wait += time.monotonic() - ready
-            transfer.add(len(chunk))
+            if transfer:
+                transfer.telegram_wait += ready - waited
+                transfer.client_wait += time.monotonic() - ready
+                transfer.add(len(chunk))
     finally:
         await parts.aclose()
-        registry.finish(transfer)
+        if transfer:
+            registry.finish(transfer)
 
 
 def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
@@ -95,6 +112,8 @@ def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
     if request.headers.get("If-Range", etag) != etag:
         range_header = None
     wanted = parse_range(range_header, size)
+    if disposition == "inline" and not may_render_inline(mime_type):
+        disposition = "attachment"
     start, end = wanted or (0, size - 1)
 
     headers = {
@@ -105,6 +124,7 @@ def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
         "ETag": etag,
         "Cache-Control": "public, max-age=31536000",  # 1 year caching for CDN
         "Access-Control-Allow-Origin": "*",
+        "X-Content-Type-Options": "nosniff",
     }
     if wanted:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
@@ -113,115 +133,124 @@ def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
     if request.method == "HEAD":
         return Response(status_code=status_code, headers=headers)
 
-    if len(registry.active) >= settings.MAX_ACTIVE_STREAMS:
-        raise HTTPException(status_code=503, detail="Server is busy, try again shortly",
-                            headers={"Retry-After": "5"})
+    internal = secrets.compare_digest(request.headers.get(INTERNAL_HEADER, "").encode(), INTERNAL_TOKEN.encode())
+    ip = client_ip(request)
+    if not internal:
+        if len(registry.active) >= settings.MAX_ACTIVE_STREAMS:
+            raise HTTPException(status_code=503, detail="Server is busy, try again shortly",
+                                headers={"Retry-After": "5"})
+        if registry.count_for(ip) >= settings.MAX_STREAMS_PER_IP:
+            raise HTTPException(status_code=429, detail="Too many simultaneous downloads from your address",
+                                headers={"Retry-After": "5"})
 
     return StreamingResponse(
-        _body(fetcher, media, start, end, short_code, tid),
+        _body(fetcher, media, start, end, short_code, tid, ip, internal),
         status_code=status_code,
         headers=headers
     )
 
 
-# ─── FFmpeg Remux Streaming (Audio Track Switching) ───────────────────────────
-async def remux_streamer(fetcher: Fetcher, media: Media, audio_track: int = 0):
-    """
-    Stream media through FFmpeg to select a specific audio track.
+# ─── FFmpeg: audio track switching and embedded subtitles ─────────────────────
+def internal_url(request: Request, short_code: str) -> str:
+    """The same file over loopback, so FFmpeg can seek with Range requests."""
+    return f"http://127.0.0.1:{request.scope['server'][1]}/stream/{short_code}"
 
-    Pipes: Telegram download → FFmpeg stdin → FFmpeg stdout → HTTP response
 
-    FFmpeg remuxes (stream copy, no transcoding) the video + selected audio
-    into fragmented MP4 for native browser playback.
-    """
-    global _remux_active
-    ffmpeg_cmd = [
-        'ffmpeg',
-        '-hide_banner',
-        '-loglevel', 'error',
-        '-i', 'pipe:0',                    # Read from stdin
-        '-map', '0:v:0',                   # First video stream
-        '-map', f'0:a:{audio_track}',      # Selected audio track
-        '-c', 'copy',                      # No transcoding
-        '-f', 'mp4',                       # Output MP4 container
-        '-movflags', 'frag_keyframe+empty_moov+default_base_moof',  # Fragmented MP4
-        'pipe:1'                           # Write to stdout
-    ]
+def ffmpeg_input(url: str) -> list:
+    return ["-headers", f"{INTERNAL_HEADER}: {INTERNAL_TOKEN}\r\n", "-rw_timeout", "60000000", "-i", url]
 
-    logger.info(f"Starting FFmpeg remux: audio_track={audio_track}, file_size={media.size/1024/1024:.1f}MB")
 
-    process = feed_task = None
-    _remux_active += 1
+def claim_ffmpeg_slot():
+    global _ffmpeg_active
+    if _ffmpeg_active >= settings.MAX_REMUX:
+        raise HTTPException(status_code=503, detail="Too many audio/subtitle jobs running, try again shortly",
+                            headers={"Retry-After": "10"})
+    _ffmpeg_active += 1
+
+
+def release_ffmpeg_slot():
+    global _ffmpeg_active
+    _ffmpeg_active -= 1
+
+
+class _RemuxResponse(StreamingResponse):
+    """Frees the FFmpeg slot even if the client leaves before the first byte."""
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.body_iterator.aclose()
+            release_ffmpeg_slot()
+
+
+async def _kill(process):
+    if process and process.returncode is None:
+        process.kill()
+        await process.wait()
+
+
+async def _ffmpeg_body(command):
+    process = None
     try:
         process = await asyncio.create_subprocess_exec(
-            *ffmpeg_cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=None,  # goes to the service log; an unread pipe would stall FFmpeg
-        )
-
-        async def feed_ffmpeg():
-            try:
-                async for chunk in fetcher.iter_range(media, 0, media.size - 1, _parallel()):
-                    process.stdin.write(chunk)
-                    await process.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-            except Exception as e:
-                logger.error(f"Feed error: {e}")
-            finally:
-                process.stdin.close()
-
-        feed_task = asyncio.create_task(feed_ffmpeg())
-
+            *command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        )  # stderr goes to the service log; an unread pipe would stall FFmpeg
         while True:
             chunk = await process.stdout.read(256 * 1024)
             if not chunk:
                 break
             yield chunk
-
         if await process.wait() != 0:
-            logger.error(f"FFmpeg exited with code {process.returncode}")
+            logger.error("FFmpeg exited with code %s", process.returncode)
     finally:
-        _remux_active -= 1
-        if feed_task:
-            feed_task.cancel()
-        if process and process.returncode is None:
-            process.kill()
-            await process.wait()
+        await _kill(process)
 
 
-def get_remux_response(fetcher: Fetcher, media: Media, filename: str, audio_track: int = 0):
+def get_remux_response(url: str, filename: str, audio_track: int, audio_codec: str, start: float):
     """
-    Build a StreamingResponse that remuxes media with a selected audio track.
-    
-    Returns fragmented MP4 which plays natively in all browsers.
-    Note: Content-Length is unknown (remuxed size differs from original).
+    Fragmented MP4 with the chosen audio track, starting at `start` seconds.
+    Video is copied; audio is copied too unless browsers cannot decode it.
+    The output length is unknown, so seeking means asking for a new start time.
     """
-    if audio_track < 0:
-        raise HTTPException(status_code=400, detail="Invalid audio track")
-    if _remux_active >= settings.MAX_REMUX:
-        raise HTTPException(status_code=503, detail="Too many audio-track streams, try again shortly",
-                            headers={"Retry-After": "10"})
-
-    # Force .mp4 extension for the download filename
-    base_name = filename.rsplit('.', 1)[0] if '.' in filename else filename
-    remux_filename = f"{base_name}.mp4"
-    
-    # SAFE FILENAME ENCODING - Fixes UnicodeEncodeError
-    safe_filename = safe_content_disposition(remux_filename, "inline")
-    
-    headers = {
-        "Content-Type": "video/mp4",
-        "Content-Disposition": safe_filename,
-        "Cache-Control": "no-cache",  # Don't cache remuxed streams (track-specific)
-        "Access-Control-Allow-Origin": "*",
-        "Accept-Ranges": "none",  # Seeking not supported in remux mode
-    }
-    
-    return StreamingResponse(
-        remux_streamer(fetcher, media, audio_track),
-        status_code=200,
-        headers=headers,
-        media_type="video/mp4"
+    audio = ["-c:a", "copy"] if audio_codec in COPYABLE_AUDIO else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-noaccurate_seek", "-ss", f"{start:.3f}", *ffmpeg_input(url),
+        "-map", "0:v:0?", "-map", f"0:a:{audio_track}", "-c:v", "copy", *audio,
+        "-avoid_negative_ts", "make_zero",
+        "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1",
+    ]
+    base_name = filename.rsplit(".", 1)[0]
+    claim_ffmpeg_slot()
+    return _RemuxResponse(
+        _ffmpeg_body(command),
+        media_type="video/mp4",
+        headers={
+            "Content-Disposition": safe_content_disposition(f"{base_name}.mp4", "inline"),
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "none",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
+
+
+async def extract_subtitle(url: str, index: int) -> bytes:
+    """One embedded text subtitle as WebVTT. FFmpeg has to read the whole file for this."""
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", *ffmpeg_input(url),
+        "-map", f"0:s:{index}", "-f", "webvtt", "pipe:1",
+    ]
+    process = None
+    output = bytearray()
+    try:
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
+        while chunk := await process.stdout.read(64 * 1024):
+            output += chunk
+            if len(output) > MAX_SUBTITLE_BYTES:
+                raise RuntimeError("subtitle track is too large")
+        if await process.wait() != 0:
+            raise RuntimeError(f"FFmpeg exited with code {process.returncode}")
+        return bytes(output)
+    finally:
+        await _kill(process)

@@ -1,405 +1,141 @@
-{% extends "base.html" %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0b0b12">
+    <title>{{ file.filename }} · CantarellaBots</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/static/player.css?v=2">
+</head>
+{% set mime = file.mime_type or '' %}
+{% set playable = mime.startswith('video/') or mime.startswith('audio/') %}
+<body>
+<header class="top">
+    <a class="brand" href="/">Cantarella<span>Bots</span></a>
+    <a class="join" href="https://t.me/cantarellabots" target="_blank" rel="noopener">Join Channel</a>
+</header>
 
-{% block title %}Watching: {{ file.filename }}{% endblock %}
+<main id="page">
+    {% if playable %}
+    <div id="player" class="player loading {{ 'audio-only' if mime.startswith('audio/') }}" tabindex="0" aria-label="Video player">
+        <video id="video" playsinline preload="metadata"></video>
 
-{% block content %}
-<link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
+        <div id="gestures" class="gestures"></div>
+        <div id="flash-back" class="flash left">« 10s</div>
+        <div id="flash-forward" class="flash right">10s »</div>
 
-<style>
-    /* Audio Track Selector Styles */
-    .track-selector-container {
-        display: none;
-        margin-bottom: 1rem;
-    }
-    .track-selector-container.visible {
-        display: block;
-    }
-    .track-selector-bar {
-        display: flex;
-        align-items: center;
-        gap: 1rem;
-        padding: 0.75rem 1.25rem;
-        background: rgba(255, 255, 255, 0.05);
-        backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 1rem;
-    }
-    .track-selector-bar .track-icon {
-        width: 36px;
-        height: 36px;
-        background: linear-gradient(135deg, #6366f1, #a855f7);
-        border-radius: 10px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        font-size: 0.9rem;
-    }
-    .track-selector-bar .track-label {
-        font-size: 0.8rem;
-        color: rgba(255,255,255,0.5);
-        text-transform: uppercase;
-        letter-spacing: 0.1em;
-        white-space: nowrap;
-    }
-    .track-selector-bar select {
-        flex: 1;
-        min-width: 0;
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        color: white;
-        padding: 0.5rem 2rem 0.5rem 0.75rem;
-        border-radius: 0.5rem;
-        font-family: 'Outfit', sans-serif;
-        font-size: 0.9rem;
-        cursor: pointer;
-        outline: none;
-        transition: all 0.2s ease;
-        appearance: none;
-        -webkit-appearance: none;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-        background-repeat: no-repeat;
-        background-position: right 0.75rem center;
-    }
-    .track-selector-bar select:hover {
-        border-color: rgba(99, 102, 241, 0.5);
-        background-color: rgba(255, 255, 255, 0.12);
-    }
-    .track-selector-bar select:focus {
-        border-color: #6366f1;
-        box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
-    }
-    .track-selector-bar select option {
-        background: #1a1a2e;
-        color: white;
-        padding: 0.5rem;
-    }
-    .track-loading {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        font-size: 0.85rem;
-        color: rgba(255,255,255,0.4);
-    }
-    .track-loading .spinner {
-        width: 14px;
-        height: 14px;
-        border: 2px solid rgba(255,255,255,0.1);
-        border-top-color: #6366f1;
-        border-radius: 50%;
-        animation: spin 0.8s linear infinite;
-    }
-    @keyframes spin {
-        to { transform: rotate(360deg); }
-    }
-    .track-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.35rem;
-        padding: 0.2rem 0.6rem;
-        background: rgba(99, 102, 241, 0.15);
-        color: #818cf8;
-        border-radius: 0.4rem;
-        font-size: 0.75rem;
-        font-weight: 600;
-    }
-    .remux-notice {
-        display: none;
-        margin-top: 0.5rem;
-        padding: 0.6rem 1rem;
-        background: rgba(234, 179, 8, 0.08);
-        border: 1px solid rgba(234, 179, 8, 0.15);
-        border-radius: 0.75rem;
-        font-size: 0.8rem;
-        color: rgba(234, 179, 8, 0.8);
-    }
-    .remux-notice.visible {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-    }
-</style>
+        <div id="spinner" class="spinner-wrap" role="status"><div class="spinner"></div><span id="spinner-text">Loading</span></div>
 
-<div class="max-w-4xl mx-auto">
-    <div class="glass-card overflow-hidden mb-4">
-        <video id="player" playsinline controls data-poster="/static/images/poster.jpg">
-            <source id="video-source" src="/stream/{{ file.short_code }}" type="{{ file.mime_type }}" />
-            <!-- Captions are optional -->
-        </video>
-    </div>
-
-    <!-- Audio Track Selector -->
-    <div id="track-selector-container" class="track-selector-container">
-        <div class="track-selector-bar">
-            <div class="track-icon">
-                <i class="fas fa-language"></i>
+        <div id="message" class="message" hidden>
+            <p id="message-text"></p>
+            <div class="message-actions">
+                <button type="button" id="message-action" class="btn primary" hidden></button>
+                <a class="btn" data-download href="/dl/{{ file.short_code }}">Download file</a>
             </div>
-            <div>
-                <div class="track-label">Audio Track</div>
-            </div>
-            <select id="audio-track-select" onchange="switchAudioTrack(this.value)">
-                <option value="-1">Loading tracks...</option>
-            </select>
-            <span id="track-badge" class="track-badge" style="display:none;">
-                <i class="fas fa-check-circle"></i>
-                <span id="track-badge-text">Default</span>
-            </span>
         </div>
-        <div id="remux-notice" class="remux-notice">
-            <i class="fas fa-info-circle"></i>
-            <span>Playing with selected audio track via remux. Seeking may be limited.</span>
+
+        <div id="toast" class="toast" hidden><span id="toast-text"></span><button type="button" id="toast-action"></button></div>
+
+        <div class="center-controls">
+            <button type="button" class="round" data-action="back" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24"><use href="#i-back"/></svg><b>10</b></button>
+            <button type="button" class="round big" data-action="toggle" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="i-play"><use href="#i-play"/></svg><svg viewBox="0 0 24 24" class="i-pause"><use href="#i-pause"/></svg></button>
+            <button type="button" class="round" data-action="forward" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24"><use href="#i-forward"/></svg><b>10</b></button>
+        </div>
+
+        <div class="controls" id="controls">
+            <input type="range" id="seek" class="seek" min="0" max="1000" step="1" value="0" aria-label="Seek">
+            <div class="bar">
+                <button type="button" class="icon" data-action="toggle" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="i-play"><use href="#i-play"/></svg><svg viewBox="0 0 24 24" class="i-pause"><use href="#i-pause"/></svg></button>
+                <button type="button" class="icon desktop" data-action="back" aria-label="Back 10 seconds" title="Back 10s (J)"><svg viewBox="0 0 24 24"><use href="#i-back"/></svg></button>
+                <button type="button" class="icon desktop" data-action="forward" aria-label="Forward 10 seconds" title="Forward 10s (L)"><svg viewBox="0 0 24 24"><use href="#i-forward"/></svg></button>
+                <button type="button" class="icon" data-action="mute" aria-label="Mute or unmute" title="Mute (M)"><svg viewBox="0 0 24 24" class="i-sound"><use href="#i-volume"/></svg><svg viewBox="0 0 24 24" class="i-muted"><use href="#i-mute"/></svg></button>
+                <input type="range" id="volume" class="volume" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+                <span class="time"><span id="time-now">0:00</span> / <span id="time-total">--:--</span></span>
+                <span class="grow"></span>
+                <button type="button" class="icon" data-action="settings" aria-label="Settings" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24"><use href="#i-settings"/></svg></button>
+                <button type="button" class="icon desktop" data-action="theater" aria-label="Theater mode" title="Theater mode (T)"><svg viewBox="0 0 24 24"><use href="#i-theater"/></svg></button>
+                <button type="button" class="icon" data-action="pip" id="pip" aria-label="Picture in picture" title="Picture in picture (P)" hidden><svg viewBox="0 0 24 24"><use href="#i-pip"/></svg></button>
+                <button type="button" class="icon" data-action="fullscreen" aria-label="Fullscreen" title="Fullscreen (F)"><svg viewBox="0 0 24 24"><use href="#i-fullscreen"/></svg></button>
+            </div>
+        </div>
+
+        <div id="settings" class="settings" hidden>
+            <label>Speed
+                <select id="speed">
+                    <option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="0.75">0.75x</option>
+                    <option value="1" selected>1x (normal)</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option>
+                    <option value="1.75">1.75x</option><option value="2">2x</option>
+                </select>
+            </label>
+            <label id="audio-row" hidden>Audio
+                <select id="audio"></select>
+            </label>
+            <label>Subtitles
+                <select id="subtitles"><option value="">Off</option></select>
+            </label>
+            <label class="file-pick">Load .srt / .vtt from this device
+                <input type="file" id="subtitle-file" accept=".srt,.vtt,text/vtt">
+            </label>
+            <div class="row"><span>Quality</span><span id="quality">Original</span></div>
         </div>
     </div>
+    {% endif %}
 
-    <div class="flex flex-col sm:flex-row gap-4 mb-8">
-        <a href="https://t.me/cantarellabots" target="_blank" class="flex-1 glass p-4 rounded-2xl flex items-center justify-center gap-3 hover:bg-white/10 transition group">
-            <div class="w-10 h-10 bg-indigo-500/20 rounded-full flex items-center justify-center text-indigo-400 group-hover:bg-indigo-500 group-hover:text-white transition">
-                <i class="fab fa-telegram-plane"></i>
-            </div>
-            <div class="text-left">
-                <span class="block text-xs text-gray-400 uppercase tracking-widest">Join Telegram</span>
-                <span class="font-bold">@CantarellaBots</span>
-            </div>
-        </a>
-        <a href="https://t.me/cantarella_wuwa" target="_blank" class="flex-1 glass p-4 rounded-2xl flex items-center justify-center gap-3 hover:bg-white/10 transition group">
-            <div class="w-10 h-10 bg-purple-500/20 rounded-full flex items-center justify-center text-purple-400 group-hover:bg-purple-500 group-hover:text-white transition">
-                <i class="fas fa-user-ninja"></i>
-            </div>
-            <div class="text-left">
-                <span class="block text-xs text-gray-400 uppercase tracking-widest">Developer</span>
-                <span class="font-bold">@cantarella_wuwa</span>
-            </div>
-        </a>
-    </div>
+    <section class="card">
+        <h1>{{ file.filename }}</h1>
+        <dl class="facts">
+            <div><dt>Size</dt><dd>{% if file.file_size >= 1024**3 %}{{ (file.file_size / 1024**3)|round(2) }} GB{% else %}{{ (file.file_size / 1024**2)|round(2) }} MB{% endif %}</dd></div>
+            <div><dt>Duration</dt><dd id="fact-duration">--</dd></div>
+            <div><dt>Audio tracks</dt><dd id="fact-audio">{{ '--' if playable else 'n/a' }}</dd></div>
+            <div><dt>Status</dt><dd id="fact-status">{{ 'Loading' if playable else 'Ready to download' }}</dd></div>
+            <div><dt>Server speed</dt><dd id="fact-speed">--</dd></div>
+            <div><dt>Type</dt><dd>{{ mime.split('/')[-1]|upper or 'FILE' }}</dd></div>
+            <div><dt>Added</dt><dd>{{ file.created_at.strftime('%Y-%m-%d') }}</dd></div>
+            <div><dt>Views</dt><dd>{{ file.access_count }}</dd></div>
+        </dl>
 
-    <div class="glass-card p-8">
-        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 mb-8">
-            <div>
-                <h1 class="text-3xl font-bold mb-2">{{ file.filename }}</h1>
-                <div class="flex gap-4 text-sm text-gray-400">
-                    <span><i class="fas fa-database mr-1"></i> {{ (file.file_size / (1024*1024))|round(2) }} MB</span>
-                    <span><i class="fas fa-clock mr-1"></i> {{ file.created_at.strftime('%Y-%m-%d') }}</span>
-                    <span><i class="fas fa-eye mr-1"></i> {{ file.access_count }} views</span>
-                </div>
-            </div>
-            <div class="flex gap-3">
-                <a id="download-link" href="/dl/{{ file.short_code }}" class="btn-gradient px-6 py-3 rounded-xl font-bold flex items-center gap-2">
-                    <i class="fas fa-download"></i> Download
-                </a>
-                <button onclick="copyLink()" class="glass px-6 py-3 rounded-xl font-bold flex items-center gap-2">
-                    <i class="fas fa-copy"></i> Copy
-                </button>
-            </div>
+        <div class="actions">
+            <a class="btn primary" id="download" data-download href="/dl/{{ file.short_code }}">Download</a>
+            <button type="button" class="btn" id="copy">Copy link</button>
         </div>
 
-        <div id="download-progress" class="mb-8" style="display:none;">
-            <div class="h-2 bg-white/10 rounded-full overflow-hidden">
-                <div id="download-bar" class="h-2 bg-indigo-500" style="width:0%"></div>
-            </div>
-            <div id="download-status" class="text-sm text-gray-400 mt-2"></div>
+        <div id="download-progress" class="progress" hidden>
+            <div class="track"><div id="download-bar"></div></div>
+            <p id="download-status"></p>
         </div>
 
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-            <div class="bg-white/5 p-4 rounded-2xl text-center">
-                <span class="block text-gray-400 text-xs uppercase tracking-wider mb-1">Status</span>
-                <span class="text-green-400 font-bold">Online</span>
-            </div>
-            <div class="bg-white/5 p-4 rounded-2xl text-center">
-                <span class="block text-gray-400 text-xs uppercase tracking-wider mb-1">Type</span>
-                <span class="font-bold">{{ file.mime_type.split('/')[-1]|upper }}</span>
-            </div>
-            <div class="bg-white/5 p-4 rounded-2xl text-center">
-                <span class="block text-gray-400 text-xs uppercase tracking-wider mb-1">Speed</span>
-                <span class="text-indigo-400 font-bold" id="speed-text">—</span>
-            </div>
-            <div id="audio-tracks-count" class="bg-white/5 p-4 rounded-2xl text-center">
-                <span class="block text-gray-400 text-xs uppercase tracking-wider mb-1">Audio</span>
-                <span class="font-bold" id="audio-count-text">Detecting...</span>
-            </div>
+        {% if playable %}
+        <h2>Open in an app</h2>
+        <div class="actions small">
+            <a class="btn" href="vlc://{{ base_url }}/stream/{{ file.short_code }}">VLC</a>
+            <a class="btn" href="mxplayer://{{ base_url }}/stream/{{ file.short_code }}">MX Player</a>
+            <a class="btn" href="nplayer-http://{{ base_url }}/stream/{{ file.short_code }}">nPlayer</a>
         </div>
+        <p class="hint">Keys: Space play/pause · J/L or ←/→ 10s · ↑/↓ volume · M mute · F fullscreen · T theater · P picture in picture · C subtitles · &lt; &gt; speed</p>
+        {% endif %}
+    </section>
 
-        <div class="space-y-4">
-            <h4 class="font-bold text-lg">Stream in Apps</h4>
-            <div class="flex flex-wrap gap-3">
-                <a href="vlc://{{ base_url }}/stream/{{ file.short_code }}" class="bg-orange-500/10 hover:bg-orange-500/20 text-orange-400 px-4 py-2 rounded-lg flex items-center gap-2 transition">
-                    <i class="fas fa-play-circle"></i> VLC
-                </a>
-                <a href="mxplayer://{{ base_url }}/stream/{{ file.short_code }}" class="bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 px-4 py-2 rounded-lg flex items-center gap-2 transition">
-                    <i class="fas fa-play-circle"></i> MX Player
-                </a>
-                <a href="nplayer-http://{{ base_url }}/stream/{{ file.short_code }}" class="bg-purple-500/10 hover:bg-purple-500/20 text-purple-400 px-4 py-2 rounded-lg flex items-center gap-2 transition">
-                    <i class="fas fa-play-circle"></i> nPlayer
-                </a>
-            </div>
-        </div>
-    </div>
-</div>
+    <footer>
+        <a href="https://t.me/cantarellabots" target="_blank" rel="noopener">@CantarellaBots</a> ·
+        <a href="https://t.me/cantarella_wuwa" target="_blank" rel="noopener">Developer @cantarella_wuwa</a>
+    </footer>
+</main>
 
-<script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
-<script>
-    const SHORT_CODE = '{{ file.short_code }}';
-    // Tags this tab's requests so it can read back their measured speed
-    const newId = () => Math.random().toString(36).slice(2, 12);
-    const STREAM_ID = newId();
-    const ORIGINAL_SRC = '/stream/' + SHORT_CODE + '?tid=' + STREAM_ID;
-    const REMUX_BASE = '/remux/' + SHORT_CODE;
-    let currentAudioTrack = -1;  // -1 = using original stream
-    let tracksData = null;
-    let player = null;
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z" fill="currentColor"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" fill="currentColor"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z" fill="currentColor"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z" fill="currentColor"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm18.3 0-1.4-1.4L17.5 10l-2.4-2.4L13.7 9l2.4 2.4-2.4 2.4 1.4 1.4 2.4-2.4 2.4 2.4 1.4-1.4-2.4-2.4z" fill="currentColor" transform="translate(0 .6)"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h10v2H3zm14 0h4v2h-4zM14 4h2v6h-2zM3 16h4v2H3zm8 0h10v2H11zm-3-2h2v6H8z" fill="currentColor"/></symbol>
+    <symbol id="i-theater" viewBox="0 0 24 24"><path d="M3 6h18v12H3zm2 2v8h14V8z" fill="currentColor"/></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><path d="M3 4h18v16H3zm2 2v12h14V6zm6 5h7v5h-7z" fill="currentColor"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z" fill="currentColor"/></symbol>
+</svg>
 
-    document.getElementById('video-source').src = ORIGINAL_SRC;
-    document.getElementById('player').load();
-
-    let downloadId = null;
-    document.getElementById('download-link').addEventListener('click', (event) => {
-        downloadId = newId();
-        event.currentTarget.href = '/dl/' + SHORT_CODE + '?tid=' + downloadId;
-        document.getElementById('download-progress').style.display = 'block';
-        document.getElementById('download-status').textContent = 'Starting...';
-    });
-
-    function formatEta(seconds) {
-        if (seconds === null) return '--';
-        const m = Math.floor(seconds / 60), s = seconds % 60;
-        return m ? m + 'm ' + s + 's' : s + 's';
-    }
-
-    async function readProgress(tid) {
-        const resp = await fetch('/api/progress/' + SHORT_CODE + '?tid=' + tid);
-        return resp.ok ? resp.json() : { found: false };
-    }
-
-    // Speeds are what the server measured leaving for this browser
-    async function pollProgress() {
-        try {
-            const download = downloadId ? await readProgress(downloadId) : { found: false };
-            if (download.found) {
-                document.getElementById('download-bar').style.width = download.percent + '%';
-                document.getElementById('download-status').textContent = download.active
-                    ? download.percent + '% · ' + download.speed_mbps + ' MB/s · ETA ' + formatEta(download.eta_seconds)
-                    : (download.percent >= 100 ? 'Sent in full' : 'Stopped at ' + download.percent + '%');
-            }
-            const current = download.found && download.active ? download : await readProgress(STREAM_ID);
-            document.getElementById('speed-text').textContent =
-                current.found && current.active ? current.speed_mbps + ' MB/s' : '—';
-        } catch (err) {
-            console.debug('Progress unavailable', err);
-        }
-        setTimeout(pollProgress, 1000);
-    }
-    pollProgress();
-
-    // Initialize Plyr
-    player = new Plyr('#player', {
-        title: '{{ file.filename }}',
-        keyboard: { focused: true, global: true },
-        tooltips: { controls: true, seek: true },
-    });
-
-    // Fetch track info on page load
-    async function loadTracks() {
-        try {
-            const resp = await fetch('/api/tracks/' + SHORT_CODE);
-            if (!resp.ok) throw new Error('Failed to fetch tracks');
-            
-            tracksData = await resp.json();
-            
-            const audioTracks = tracksData.audio_tracks || [];
-            const countEl = document.getElementById('audio-count-text');
-            
-            if (audioTracks.length === 0) {
-                countEl.textContent = 'N/A';
-                return;
-            }
-            
-            countEl.textContent = audioTracks.length + ' Track' + (audioTracks.length > 1 ? 's' : '');
-            
-            if (tracksData.has_multiple_audio) {
-                // Show the track selector
-                const container = document.getElementById('track-selector-container');
-                container.classList.add('visible');
-                
-                const select = document.getElementById('audio-track-select');
-                select.innerHTML = '';
-                
-                // Add "Original (Direct Stream)" option
-                const defaultOpt = document.createElement('option');
-                defaultOpt.value = '-1';
-                defaultOpt.textContent = '\u25B6 Original Stream (Direct, Full Speed)';
-                select.appendChild(defaultOpt);
-                
-                // Add each audio track
-                audioTracks.forEach((track, idx) => {
-                    const opt = document.createElement('option');
-                    opt.value = track.audio_index;
-                    opt.textContent = track.label || ('Track ' + (idx + 1));
-                    select.appendChild(opt);
-                });
-                
-                // Show badge
-                const badge = document.getElementById('track-badge');
-                badge.style.display = 'inline-flex';
-                document.getElementById('track-badge-text').textContent = audioTracks.length + ' available';
-            }
-            
-        } catch (err) {
-            console.error('Track loading error:', err);
-            document.getElementById('audio-count-text').textContent = 'Error';
-        }
-    }
-
-    function switchAudioTrack(audioIndex) {
-        audioIndex = parseInt(audioIndex);
-        if (audioIndex === currentAudioTrack) return;
-        
-        const video = document.getElementById('player');
-        const source = document.getElementById('video-source');
-        const notice = document.getElementById('remux-notice');
-        
-        // Save current playback position
-        const currentTime = player.currentTime || 0;
-        const wasPlaying = player.playing;
-        
-        if (audioIndex === -1) {
-            // Switch back to original direct stream
-            source.src = ORIGINAL_SRC;
-            source.type = '{{ file.mime_type }}';
-            notice.classList.remove('visible');
-        } else {
-            // Switch to remuxed stream with selected audio
-            source.src = REMUX_BASE + '?audio=' + audioIndex;
-            source.type = 'video/mp4';
-            notice.classList.add('visible');
-        }
-        
-        currentAudioTrack = audioIndex;
-        
-        // Reload the video
-        video.load();
-        
-        // Try to restore playback position (works for original stream, limited for remux)
-        if (audioIndex === -1 && currentTime > 0) {
-            video.addEventListener('loadedmetadata', function onLoad() {
-                video.currentTime = currentTime;
-                if (wasPlaying) video.play();
-                video.removeEventListener('loadedmetadata', onLoad);
-            });
-        } else {
-            video.addEventListener('canplay', function onCanPlay() {
-                if (wasPlaying) video.play();
-                video.removeEventListener('canplay', onCanPlay);
-            });
-        }
-    }
-
-    function copyLink() {
-        const url = window.location.href;
-        navigator.clipboard.writeText(url).then(() => {
-            alert('Link copied to clipboard!');
-        });
-    }
-
-    // Load tracks on page ready
-    loadTracks();
-</script>
-{% endblock %}
+<script id="file-data" type="application/json">{{ {"code": file.short_code, "mime": mime}|tojson }}</script>
+<script src="/static/player.js?v=2"></script>
+</body>
+</html>

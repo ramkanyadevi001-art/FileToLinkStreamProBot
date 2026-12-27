@@ -55,6 +55,7 @@ class Fetcher:
         self._cache_bytes = 0
         self._cache_limit = cache_bytes
         self._inflight = {}
+        self._waiters = {}
         self._media = OrderedDict()
         self._media_inflight = {}
 
@@ -87,7 +88,8 @@ class Fetcher:
         registry[key] = task
 
         def done(t):
-            registry.pop(key, None)
+            if registry.get(key) is t:
+                del registry[key]
             if not t.cancelled():
                 t.exception()  # mark as retrieved if every waiter left
         task.add_done_callback(done)
@@ -103,8 +105,19 @@ class Fetcher:
         task = self._inflight.get(key)
         if task is None:
             task = self._share(self._inflight, key, self._download(media, index, key))
-        # shield: one viewer disconnecting must not cancel a part others wait for
-        return await asyncio.shield(task)
+        self._waiters[task] = self._waiters.get(task, 0) + 1
+        try:
+            # shield: one viewer disconnecting must not cancel a part others wait for
+            return await asyncio.shield(task)
+        finally:
+            self._waiters[task] -= 1
+            if not self._waiters[task]:
+                del self._waiters[task]
+                if not task.done():
+                    # Nobody wants it any more (seek or disconnect): free the request slot
+                    task.cancel()
+                    if self._inflight.get(key) is task:
+                        del self._inflight[key]
 
     def _remember(self, key, data):
         if len(data) > self._cache_limit:
@@ -118,15 +131,16 @@ class Fetcher:
     async def _request(self, media, offset):
         request = functions.upload.GetFileRequest(media.location, offset=offset, limit=PART_SIZE)
         client = self.client
-        if not media.dc_id or media.dc_id == client.session.dc_id:
+        dc_id = media.dc_id or client.session.dc_id
+        if dc_id == client.session.dc_id:
             return await asyncio.wait_for(client._call(client._sender, request), REQUEST_TIMEOUT)
 
-        sender = await client._borrow_exported_sender(media.dc_id)
+        sender = await client._borrow_exported_sender(dc_id)
         try:
             if not sender.is_connected():
                 async with client._borrow_sender_lock:
                     if not sender.is_connected():
-                        dc = await client._get_dc(media.dc_id)
+                        dc = await client._get_dc(dc_id)
                         await sender.connect(client._connection(
                             dc.ip_address, dc.port, dc.id,
                             loggers=client._log, proxy=client._proxy, local_addr=client._local_addr,

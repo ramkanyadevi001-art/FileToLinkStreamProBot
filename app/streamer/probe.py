@@ -1,154 +1,44 @@
 """
-Track Probe Service - Discovers audio/video/subtitle tracks in media files.
-Uses ffprobe to analyze the file header downloaded from Telegram.
+Track Probe Service - Discovers duration and audio/video/subtitle tracks.
+ffprobe reads the file through this server's own Range endpoint, so it fetches only
+the parts it needs (including an MP4 index stored at the end) and writes no temp files.
 """
 import asyncio
-import glob
 import json
-import tempfile
-import os
 import logging
-import traceback
-from typing import Optional
+
+from app.streamer.engine import ffmpeg_input
 
 logger = logging.getLogger(__name__)
 
-# How much of the file to download for probing (5MB is enough for headers)
-PROBE_DOWNLOAD_SIZE = 5 * 1024 * 1024
-TEMP_PREFIX = "tgprobe_"
+PROBE_TIMEOUT = 90
+TEXT_SUBTITLES = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 
 
-def remove_stale_temp_files():
-    """Delete probe files left behind by a crash or forced restart."""
-    for path in glob.glob(os.path.join(tempfile.gettempdir(), TEMP_PREFIX + "*")):
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+def _failed(error: str) -> dict:
+    return {"video_tracks": [], "audio_tracks": [], "subtitle_tracks": [],
+            "has_multiple_audio": False, "duration": None, "error": error}
 
 
-async def probe_tracks(fetcher, media) -> dict:
-    """
-    Probe a media file for audio/video/subtitle tracks.
-    
-    Downloads the first few MB from Telegram, runs ffprobe, and returns
-    structured track information.
-    
-    Returns:
-        {
-            "video_tracks": [...],
-            "audio_tracks": [...],
-            "subtitle_tracks": [...],
-            "has_multiple_audio": bool
-        }
-    """
-    temp_path = None
+async def probe_tracks(url: str) -> dict:
+    command = ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format",
+               *ffmpeg_input(url)]
+    process = None
     try:
-        # Create a temp file to store the header portion
-        fd, temp_path = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix=".mkv")
-        os.close(fd)
-        
-        # Same parts the player asks for first, so they are shared with playback
-        probe_size = min(PROBE_DOWNLOAD_SIZE, media.size)
-        downloaded = 0
-        with open(temp_path, 'wb') as f:
-            async for chunk in fetcher.iter_range(media, 0, probe_size - 1):
-                f.write(chunk)
-                downloaded += len(chunk)
-        
-        logger.info(f"Downloaded {downloaded / 1024:.0f}KB for probing")
-        
-        if downloaded == 0:
-            logger.error("Downloaded 0 bytes - cannot probe")
-            return {
-                "video_tracks": [],
-                "audio_tracks": [],
-                "subtitle_tracks": [],
-                "has_multiple_audio": False,
-                "error": "Downloaded 0 bytes from Telegram"
-            }
-        
-        # Run ffprobe
-        result = await _run_ffprobe(temp_path)
-        return result
-        
+        process = await asyncio.create_subprocess_exec(
+            *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), PROBE_TIMEOUT)
+        if process.returncode != 0:
+            logger.error("ffprobe failed (code %s): %s", process.returncode, stderr.decode(errors="replace")[:500])
+            return _failed("Could not read this file's tracks")
+        return _parse_probe_data(json.loads(stdout))
     except Exception as e:
-        logger.error(f"Track probing failed: {type(e).__name__}: {e}\n{traceback.format_exc()}")
-        return {
-            "video_tracks": [],
-            "audio_tracks": [],
-            "subtitle_tracks": [],
-            "has_multiple_audio": False,
-            "error": f"{type(e).__name__}: {str(e) or 'Unknown error'}"
-        }
+        logger.error("Track probing failed: %s: %s", type(e).__name__, e)
+        return _failed("Could not read this file's tracks")
     finally:
-        # Clean up temp file
-        if temp_path and os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except Exception:
-                pass
-
-
-async def _run_ffprobe(file_path: str) -> dict:
-    """
-    Run ffprobe on a file and parse the output into structured track info.
-    Uses asyncio.to_thread + subprocess.run to avoid NotImplementedError on Windows.
-    """
-    import subprocess
-    
-    cmd = [
-        'ffprobe',
-        '-v', 'quiet',
-        '-print_format', 'json',
-        '-show_streams',
-        '-show_format',
-        file_path
-    ]
-    
-    try:
-        # Run synchronously in a background thread
-        result = await asyncio.to_thread(
-            subprocess.run,
-            cmd,
-            capture_output=True,
-            timeout=30.0,
-            check=False
-        )
-    except Exception as e:
-        logger.error(f"ffprobe execution failed: {e}")
-        return {
-            "video_tracks": [],
-            "audio_tracks": [],
-            "subtitle_tracks": [],
-            "has_multiple_audio": False,
-            "error": f"ffprobe execution failed: {e}"
-        }
-    
-    if result.returncode != 0:
-        error_msg = result.stderr.decode(errors='replace').strip()
-        logger.error(f"ffprobe failed (code {result.returncode}): {error_msg}")
-        return {
-            "video_tracks": [],
-            "audio_tracks": [],
-            "subtitle_tracks": [],
-            "has_multiple_audio": False,
-            "error": f"ffprobe error: {error_msg}"
-        }
-    
-    try:
-        probe_data = json.loads(result.stdout.decode(errors='replace'))
-    except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse ffprobe output: {e}")
-        return {
-            "video_tracks": [],
-            "audio_tracks": [],
-            "subtitle_tracks": [],
-            "has_multiple_audio": False,
-            "error": "Failed to parse ffprobe output"
-        }
-    
-    return _parse_probe_data(probe_data)
+        if process and process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 def _parse_probe_data(probe_data: dict) -> dict:
@@ -160,11 +50,15 @@ def _parse_probe_data(probe_data: dict) -> dict:
     subtitle_tracks = []
     
     audio_index = 0  # Separate counter for audio-only index
+    subtitle_index = 0
     
     for stream in probe_data.get('streams', []):
         codec_type = stream.get('codec_type', '')
         tags = stream.get('tags', {})
         
+        if stream.get('disposition', {}).get('attached_pic'):
+            continue  # cover art is not a video track
+
         # Extract common metadata
         language = tags.get('language', 'und')
         title = tags.get('title', '')
@@ -200,17 +94,26 @@ def _parse_probe_data(probe_data: dict) -> dict:
             
         elif codec_type == 'subtitle':
             subtitle_tracks.append({
+                "subtitle_index": subtitle_index,        # For -map 0:s:N
+                "text": stream.get('codec_name') in TEXT_SUBTITLES,
                 "index": stream.get('index', 0),
                 "codec": stream.get('codec_name', 'unknown'),
                 "language": language,
                 "title": title,
             })
-    
+            subtitle_index += 1
+
+    try:
+        duration = float(probe_data.get('format', {}).get('duration'))
+    except (TypeError, ValueError):
+        duration = None
+
     return {
         "video_tracks": video_tracks,
         "audio_tracks": audio_tracks,
         "subtitle_tracks": subtitle_tracks,
         "has_multiple_audio": len(audio_tracks) > 1,
+        "duration": duration,
     }
 
 
@@ -238,10 +141,10 @@ def _build_audio_label(language: str, title: str, stream: dict) -> str:
     channels = stream.get('channels', 2)
     
     # Channel layout label
-    if channels >= 6:
-        ch_label = '5.1'
-    elif channels >= 8:
+    if channels >= 8:
         ch_label = '7.1'
+    elif channels >= 6:
+        ch_label = '5.1'
     elif channels == 2:
         ch_label = 'Stereo'
     elif channels == 1:

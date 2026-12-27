@@ -10,10 +10,8 @@ async def cleanup_expired_links():
     while True:
         try:
             now = datetime.datetime.utcnow()
-            result = await files_col.delete_many({
-                "expiry_time": {"$lt": now},
-                "expiry_time": {"$ne": None}
-            })
+            # $lt never matches null, so permanent links are left alone
+            result = await files_col.delete_many({"expiry_time": {"$lt": now}})
             if result.deleted_count > 0:
                 logger.info(f"Deleted {result.deleted_count} expired links")
         except Exception as e:

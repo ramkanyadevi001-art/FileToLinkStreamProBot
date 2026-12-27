@@ -65,9 +65,13 @@ async def fake_call(sender, request, *args, **kwargs):
 
 class Files:
     async def find_one(self, query):
+        if query["short_code"].startswith("missing"):
+            return None
+        expiry = datetime.datetime.utcnow() - datetime.timedelta(hours=1) if query["short_code"].startswith("expired") else None
         file_id = int.from_bytes(query["short_code"].encode(), "big")  # one Telegram file per link
         return {"short_code": query["short_code"], "chat_id": 1, "message_id": file_id, "file_size": len(DATA),
-                "filename": "video ünïcode.mp4", "mime_type": "video/mp4",
+                "expiry_time": expiry, "filename": os.getenv("NAME", "video ünïcode.mp4"),
+                "mime_type": os.getenv("MIME", "video/mp4"),
                 "created_at": datetime.datetime.now(), "access_count": 0}
 
     async def update_one(self, *args):
@@ -87,7 +91,7 @@ async def start():
     client = TelegramClient(MemorySession(), 1, "x")
     client.session.set_dc(4, "127.0.0.1", 443)
     client._call = fake_call
-    client._sender = object()
+    client._sender = type("Sender", (), {"is_connected": lambda self: True})()
     client.get_messages = get_messages
     session_manager.bot_client = client
     session_manager.clients = [client]
