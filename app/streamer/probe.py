@@ -3,6 +3,7 @@ Track Probe Service - Discovers audio/video/subtitle tracks in media files.
 Uses ffprobe to analyze the file header downloaded from Telegram.
 """
 import asyncio
+import glob
 import json
 import tempfile
 import os
@@ -14,9 +15,19 @@ logger = logging.getLogger(__name__)
 
 # How much of the file to download for probing (5MB is enough for headers)
 PROBE_DOWNLOAD_SIZE = 5 * 1024 * 1024
+TEMP_PREFIX = "tgprobe_"
 
 
-async def probe_tracks(client, file, file_size: int) -> dict:
+def remove_stale_temp_files():
+    """Delete probe files left behind by a crash or forced restart."""
+    for path in glob.glob(os.path.join(tempfile.gettempdir(), TEMP_PREFIX + "*")):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+async def probe_tracks(fetcher, media) -> dict:
     """
     Probe a media file for audio/video/subtitle tracks.
     
@@ -34,38 +45,16 @@ async def probe_tracks(client, file, file_size: int) -> dict:
     temp_path = None
     try:
         # Create a temp file to store the header portion
-        fd, temp_path = tempfile.mkstemp(suffix=".mkv")
+        fd, temp_path = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix=".mkv")
         os.close(fd)
         
-        # Download just the header portion from Telegram
-        probe_size = min(PROBE_DOWNLOAD_SIZE, file_size)
+        # Same parts the player asks for first, so they are shared with playback
+        probe_size = min(PROBE_DOWNLOAD_SIZE, media.size)
         downloaded = 0
-        
-        logger.info(f"Starting probe download: {probe_size/1024:.0f}KB needed, file_size={file_size}, file_type={type(file).__name__}")
-        
-        try:
-            # Method 1: iter_download with request_size
-            with open(temp_path, 'wb') as f:
-                async for chunk in client.iter_download(
-                    file, 
-                    offset=0, 
-                    request_size=min(524288, probe_size),  # 512KB chunks
-                ):
-                    if not chunk:
-                        continue
-                    f.write(bytes(chunk))
-                    downloaded += len(chunk)
-                    if downloaded >= probe_size:
-                        break
-        except Exception as dl_err:
-            logger.warning(f"iter_download failed ({type(dl_err).__name__}: {dl_err}), trying download_media fallback")
-            # Method 2: Fallback - download full file to temp path
-            downloaded = 0
-            result = await client.download_media(file, file=temp_path)
-            if result and os.path.exists(temp_path):
-                downloaded = os.path.getsize(temp_path)
-            else:
-                raise RuntimeError(f"download_media also failed, returned: {result}")
+        with open(temp_path, 'wb') as f:
+            async for chunk in fetcher.iter_range(media, 0, probe_size - 1):
+                f.write(chunk)
+                downloaded += len(chunk)
         
         logger.info(f"Downloaded {downloaded / 1024:.0f}KB for probing")
         

@@ -1,266 +1,140 @@
-import math
-from telethon import TelegramClient
-from telethon.tl.types import Document, Photo
-from fastapi import Request, HTTPException
-from fastapi.responses import StreamingResponse
+import asyncio
 import logging
+import time
 import unicodedata
+from urllib.parse import quote
+
+from fastapi import Request, HTTPException
+from fastapi.responses import Response, StreamingResponse
+
+from app.database.connection import settings
+from app.streamer.fetcher import Fetcher, Media
+from app.streamer.transfers import registry
 
 logger = logging.getLogger(__name__)
 
-# ─── Helper: Safe Filename Encoding ────────────────────────────────────────────
-def encode_filename(filename: str) -> str:
-    """
-    Encode filename for HTTP headers (RFC 5987).
-    Uses percent-encoding for Unicode characters, with ASCII fallback.
-    """
-    try:
-        # Try ASCII first
-        filename.encode('ascii')
-        return filename
-    except UnicodeEncodeError:
-        # Use RFC 5987 encoding for Unicode filenames
-        encoded = ''
-        for char in filename:
-            if ord(char) < 128:
-                encoded += char
-            else:
-                encoded += f'%{ord(char):02X}'
-        return encoded
+_fetcher = None
+_remux_active = 0
+
+
+def get_fetcher(client) -> Fetcher:
+    global _fetcher
+    if _fetcher is None or _fetcher.client is not client:
+        _fetcher = Fetcher(
+            client,
+            max_requests=max(1, min(settings.MAX_TG_REQUESTS, 64)),
+            cache_bytes=max(0, settings.CHUNK_CACHE_MB) * 1024 * 1024,
+        )
+    return _fetcher
+
+
+def _parallel() -> int:
+    return max(1, min(settings.STREAM_PARALLEL, 16))
+
 
 def safe_content_disposition(filename: str, disposition: str = "attachment") -> str:
     """
-    Generate a Content-Disposition header that handles Unicode filenames safely.
-    Uses both ASCII fallback and RFC 5987 encoding for maximum compatibility.
+    Content-Disposition with an ASCII fallback and an RFC 5987 UTF-8 name.
     """
-    # ASCII fallback (remove non-ASCII chars)
     ascii_name = unicodedata.normalize('NFKD', filename).encode('ascii', 'ignore').decode('ascii')
-    if not ascii_name:
-        ascii_name = "download"
-    
-    # RFC 5987 encoded name
-    encoded_name = encode_filename(filename)
-    
-    return f'{disposition}; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
-
-
-# ─── Ultra High Speed Streamer ──────────────────────────────────────────────────
-async def ultra_high_speed_streamer(clients: list, file, start: int, end: int, chunk_size: int = 1024 * 1024):
-    """
-    Refactored ultra-high-speed multi-session streamer.
-    Uses sequential download for single-session to avoid throttling,
-    and optimized parallel download for multi-session.
-    """
-    import asyncio
-    total_to_send = end - start + 1
-    bytes_sent = 0
-    
-    session_count = len(clients)
-    
-    # If only one session (especially if it's a bot), parallel chunking can be counter-productive
-    # due to Telegram's per-connection limits. Sequential is safer and often faster for bots.
-    if session_count == 1:
-        logger.info(f"Single session detected. Using sequential streaming for stability.")
-        try:
-            async for chunk in clients[0].iter_download(file, offset=start, limit=total_to_send, request_size=chunk_size):
-                if not chunk: continue
-                yield bytes(chunk)
-                bytes_sent += len(chunk)
-            return
-        except Exception as e:
-            logger.error(f"Sequential stream failed: {e}. Falling back to parallel.")
-            # Reset and try parallel if sequential fails
-
-    # Multi-session parallel logic
-    concurrency_per_session = 8
-    total_concurrency = concurrency_per_session * session_count
-    
-    logger.info(f"Starting multi-session parallel stream: {session_count} sessions, {total_concurrency} workers")
-    
-    offsets = list(range(start, end + 1, chunk_size))
-    chunk_queue = asyncio.Queue()
-    for offset in offsets:
-        remaining = end - offset + 1
-        current_chunk_size = min(chunk_size, remaining)
-        chunk_queue.put_nowait((offset, current_chunk_size))
-    
-    received_chunks = {}
-    completion_event = asyncio.Event()
-    
-    async def fetch_worker(client: TelegramClient, worker_id: int):
-        while True:
-            try:
-                offset, size = chunk_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-            
-            success = False
-            for attempt in range(3):
-                try:
-                    chunk = b""
-                    async for part in client.iter_download(file, offset=offset, limit=size):
-                        chunk += part
-                    
-                    if len(chunk) > 0:
-                        received_chunks[offset] = chunk
-                        chunk_queue.task_done()
-                        completion_event.set()
-                        success = True
-                        break
-                except Exception as e:
-                    await asyncio.sleep((attempt + 1) * 1)
-            
-            if not success:
-                chunk_queue.put_nowait((offset, size))
-                await asyncio.sleep(2)
-
-    workers = [asyncio.create_task(fetch_worker(clients[i % session_count], i)) for i in range(total_concurrency)]
-    
-    next_offset = start
-    while bytes_sent < total_to_send:
-        if next_offset in received_chunks:
-            chunk = received_chunks.pop(next_offset)
-            if bytes_sent + len(chunk) > total_to_send:
-                chunk = chunk[:total_to_send - bytes_sent]
-            yield bytes(chunk)
-            bytes_sent += len(chunk)
-            next_offset += len(chunk)
-        else:
-            completion_event.clear()
-            try:
-                await asyncio.wait_for(completion_event.wait(), timeout=20.0)
-            except asyncio.TimeoutError:
-                if bytes_sent >= total_to_send: break
-                logger.warning(f"Still waiting for chunk at offset {next_offset}...")
-                if all(w.done() for w in workers): break
-
-    for w in workers: w.cancel()
-    logger.info(f"Stream finished. Total: {bytes_sent/1024/1024:.2f} MB")
-
-
-# ─── Media Streamer ─────────────────────────────────────────────────────────────
-async def media_streamer(clients: list[TelegramClient], file, start: int, end: int):
-    """
-    Parallel media streamer that fetches multiple chunks from Telegram simultaneously
-    using multiple sessions for load balancing.
-    """
-    import asyncio
-    total_to_send = end - start + 1
-    bytes_sent = 0
-    
-    # Adaptive Chunk Sizing
-    if total_to_send < 10 * 1024 * 1024:  # < 10MB
-        chunk_size = 512 * 1024
-    elif total_to_send < 100 * 1024 * 1024:  # < 100MB
-        chunk_size = 1024 * 1024
-    elif total_to_send < 500 * 1024 * 1024:  # < 500MB
-        chunk_size = 2 * 1024 * 1024
-    else:
-        chunk_size = 4 * 1024 * 1024
-
-    concurrency = 16 if total_to_send < 100 * 1024 * 1024 else 32
-    client_count = len(clients)
-    
-    # Divide the requested range into smaller chunks for parallel fetching
-    offsets = list(range(start, end + 1, chunk_size))
-    
-    for i in range(0, len(offsets), concurrency):
-        batch = offsets[i:i + concurrency]
-        
-        # Helper to fetch a single chunk with retries and session rotation
-        async def fetch_part(offset, task_idx):
-            # Rotate clients per task for multi-session load balancing
-            client = clients[task_idx % client_count]
-            remaining = end - offset + 1
-            current_chunk_size = min(chunk_size, remaining)
-            
-            for attempt in range(3):
-                try:
-                    chunk = b""
-                    async for part in client.iter_download(file, offset=offset, limit=current_chunk_size):
-                        chunk += part
-                    return chunk
-                except Exception as e:
-                    logger.warning(f"Fetch failed (offset {offset}, attempt {attempt+1}): {e}")
-                    if attempt == 2: return None
-                    await asyncio.sleep(0.5)
-            return None
-
-        # Fetch batch in parallel with distributed clients
-        tasks = [fetch_part(offset, i + idx) for idx, offset in enumerate(batch)]
-        chunks = await asyncio.gather(*tasks)
-        
-        for chunk in chunks:
-            if not chunk: continue
-            
-            if bytes_sent + len(chunk) > total_to_send:
-                chunk = chunk[:total_to_send - bytes_sent]
-            
-            yield bytes(chunk)
-            bytes_sent += len(chunk)
-            
-            if bytes_sent >= total_to_send:
-                break
+    ascii_name = ''.join(c for c in ascii_name if c.isprintable() and c not in '"\\') or "download"
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 # ─── Range Header Parser ────────────────────────────────────────────────────────
-def get_range_header(request: Request, file_size: int):
-    range_header = request.headers.get("Range")
-    if not range_header:
-        return 0, file_size - 1
-
-    try:
-        range_val = range_header.replace("bytes=", "")
-        start_str, end_str = range_val.split("-")
-        start = int(start_str) if start_str else 0
-        end = int(end_str) if end_str else file_size - 1
-    except ValueError:
-        return 0, file_size - 1
-
-    return start, min(end, file_size - 1)
+def parse_range(header: str, size: int):
+    """
+    Returns (start, end) for a single satisfiable byte range, None when the header
+    should be ignored (absent, malformed, multi-range), and raises 416 otherwise.
+    """
+    if not header or not header.startswith("bytes=") or "," in header:
+        return None
+    first, dash, last = header[6:].strip().partition("-")
+    if not dash or not (first or last) or not all(v.isdigit() for v in (first, last) if v):
+        return None
+    if first:
+        start = int(first)
+        end = min(int(last), size - 1) if last else size - 1
+        if last and int(last) < start:
+            return None
+    else:
+        start, end = max(size - int(last), 0), size - 1
+    if start >= size or start > end:
+        raise HTTPException(status_code=416, detail="Range not satisfiable",
+                            headers={"Content-Range": f"bytes */{size}"})
+    return start, end
 
 
 # ─── Streaming Response ─────────────────────────────────────────────────────────
-async def get_streaming_response(clients: list[TelegramClient], file, file_size: int, filename: str, mime_type: str, request: Request):
-    start, end = get_range_header(request, file_size)
-    
-    # SAFE FILENAME ENCODING - Fixes UnicodeEncodeError
-    safe_filename = safe_content_disposition(filename, "attachment")
-    
+async def _body(fetcher, media, start, end, short_code, tid):
+    transfer = registry.begin(short_code, tid, start, end, media.size)
+    parts = fetcher.iter_range(media, start, end, _parallel())
+    try:
+        while True:
+            waited = time.monotonic()
+            try:
+                chunk = await parts.__anext__()
+            except StopAsyncIteration:
+                break
+            ready = time.monotonic()
+            transfer.telegram_wait += ready - waited
+            yield chunk  # resumes once the socket has room (backpressure)
+            transfer.client_wait += time.monotonic() - ready
+            transfer.add(len(chunk))
+    finally:
+        await parts.aclose()
+        registry.finish(transfer)
+
+
+def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
+                           request: Request, disposition: str, short_code: str, tid: str = ""):
+    size = media.size
+    etag = f'"{media.id}-{size}"'
+    range_header = request.headers.get("Range")
+    # A resume for a different version of the file must restart from zero
+    if request.headers.get("If-Range", etag) != etag:
+        range_header = None
+    wanted = parse_range(range_header, size)
+    start, end = wanted or (0, size - 1)
+
     headers = {
-        "Content-Range": f"bytes {start}-{end}/{file_size}",
         "Accept-Ranges": "bytes",
         "Content-Length": str(end - start + 1),
         "Content-Type": mime_type,
-        "Content-Disposition": safe_filename,
+        "Content-Disposition": safe_content_disposition(filename, disposition),
+        "ETag": etag,
         "Cache-Control": "public, max-age=31536000",  # 1 year caching for CDN
         "Access-Control-Allow-Origin": "*",
     }
+    if wanted:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    status_code = 206 if wanted else 200
 
-    status_code = 206 if request.headers.get("Range") else 200
+    if request.method == "HEAD":
+        return Response(status_code=status_code, headers=headers)
 
-    # Use ultra-high-speed streamer for maximum performance
+    if len(registry.active) >= settings.MAX_ACTIVE_STREAMS:
+        raise HTTPException(status_code=503, detail="Server is busy, try again shortly",
+                            headers={"Retry-After": "5"})
+
     return StreamingResponse(
-        ultra_high_speed_streamer(clients, file, start, end),
+        _body(fetcher, media, start, end, short_code, tid),
         status_code=status_code,
         headers=headers
     )
 
 
 # ─── FFmpeg Remux Streaming (Audio Track Switching) ───────────────────────────
-async def remux_streamer(client: TelegramClient, file, file_size: int, audio_track: int = 0):
+async def remux_streamer(fetcher: Fetcher, media: Media, audio_track: int = 0):
     """
     Stream media through FFmpeg to select a specific audio track.
-    
+
     Pipes: Telegram download → FFmpeg stdin → FFmpeg stdout → HTTP response
-    
+
     FFmpeg remuxes (stream copy, no transcoding) the video + selected audio
     into fragmented MP4 for native browser playback.
     """
-    import asyncio
-    import subprocess
-    import threading
-    
+    global _remux_active
     ffmpeg_cmd = [
         'ffmpeg',
         '-hide_banner',
@@ -273,101 +147,63 @@ async def remux_streamer(client: TelegramClient, file, file_size: int, audio_tra
         '-movflags', 'frag_keyframe+empty_moov+default_base_moof',  # Fragmented MP4
         'pipe:1'                           # Write to stdout
     ]
-    
-    logger.info(f"Starting FFmpeg remux: audio_track={audio_track}, file_size={file_size/1024/1024:.1f}MB")
-    
-    process = None
+
+    logger.info(f"Starting FFmpeg remux: audio_track={audio_track}, file_size={media.size/1024/1024:.1f}MB")
+
+    process = feed_task = None
+    _remux_active += 1
     try:
-        # Start FFmpeg using standard subprocess (bypasses Windows asyncio issues)
-        process = subprocess.Popen(
-            ffmpeg_cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE
+        process = await asyncio.create_subprocess_exec(
+            *ffmpeg_cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=None,  # goes to the service log; an unread pipe would stall FFmpeg
         )
-        
-        # Task to feed Telegram data into FFmpeg stdin
-        feed_error = None
-        
+
         async def feed_ffmpeg():
-            nonlocal feed_error
-            bytes_fed = 0
             try:
-                async for chunk in client.iter_download(file, offset=0, limit=file_size):
-                    if not chunk:
-                        continue
-                    if process.poll() is not None:
-                        break
-                    # Write synchronously in a thread to avoid blocking the event loop
-                    await asyncio.to_thread(process.stdin.write, bytes(chunk))
-                    bytes_fed += len(chunk)
+                async for chunk in fetcher.iter_range(media, 0, media.size - 1, _parallel()):
+                    process.stdin.write(chunk)
+                    await process.stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as e:
-                feed_error = e
                 logger.error(f"Feed error: {e}")
             finally:
-                try:
-                    if process.poll() is None:
-                        process.stdin.close()
-                except Exception:
-                    pass
-                logger.info(f"Feed complete: {bytes_fed/1024/1024:.1f}MB fed to FFmpeg")
-        
-        # Start feeding in the background
+                process.stdin.close()
+
         feed_task = asyncio.create_task(feed_ffmpeg())
-        
-        # Read FFmpeg stdout and yield chunks
-        bytes_sent = 0
-        read_size = 256 * 1024  # 256KB read chunks
-        
+
         while True:
-            # Read synchronously in a thread
-            chunk = await asyncio.to_thread(process.stdout.read, read_size)
+            chunk = await process.stdout.read(256 * 1024)
             if not chunk:
                 break
             yield chunk
-            bytes_sent += len(chunk)
-        
-        # Wait for feed task to finish
-        await feed_task
-        
-        # Check for FFmpeg errors
-        process.wait(timeout=5)
-        
-        if process.returncode != 0:
-            stderr_out = process.stderr.read()
-            logger.error(f"FFmpeg exited with code {process.returncode}: {stderr_out.decode(errors='replace')[:500]}")
-        
-        logger.info(f"Remux complete: {bytes_sent/1024/1024:.1f}MB sent to client")
-        
-    except GeneratorExit:
-        logger.info("Client disconnected during remux")
-    except Exception as e:
-        logger.error(f"Remux streaming error: {e}")
+
+        if await process.wait() != 0:
+            logger.error(f"FFmpeg exited with code {process.returncode}")
     finally:
-        # Clean up FFmpeg process
-        if process and process.poll() is None:
-            try:
-                process.kill()
-                process.wait()
-            except Exception:
-                pass
+        _remux_active -= 1
+        if feed_task:
+            feed_task.cancel()
+        if process and process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
-async def get_remux_response(
-    client: TelegramClient,
-    file,
-    file_size: int,
-    filename: str,
-    audio_track: int = 0
-):
+def get_remux_response(fetcher: Fetcher, media: Media, filename: str, audio_track: int = 0):
     """
     Build a StreamingResponse that remuxes media with a selected audio track.
     
     Returns fragmented MP4 which plays natively in all browsers.
     Note: Content-Length is unknown (remuxed size differs from original).
     """
+    if audio_track < 0:
+        raise HTTPException(status_code=400, detail="Invalid audio track")
+    if _remux_active >= settings.MAX_REMUX:
+        raise HTTPException(status_code=503, detail="Too many audio-track streams, try again shortly",
+                            headers={"Retry-After": "10"})
+
     # Force .mp4 extension for the download filename
     base_name = filename.rsplit('.', 1)[0] if '.' in filename else filename
     remux_filename = f"{base_name}.mp4"
@@ -384,7 +220,7 @@ async def get_remux_response(
     }
     
     return StreamingResponse(
-        remux_streamer(client, file, file_size, audio_track),
+        remux_streamer(fetcher, media, audio_track),
         status_code=200,
         headers=headers,
         media_type="video/mp4"

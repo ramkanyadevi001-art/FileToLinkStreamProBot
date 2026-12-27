@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     PORT: int = 8000
     DEBUG: bool = False
     SESSIONS: str = ""
+    # Transfer tuning
+    STREAM_PARALLEL: int = 8       # 512KB parts fetched ahead per connection (1-16)
+    MAX_TG_REQUESTS: int = 24      # Telegram file requests in flight, all users together
+    MAX_ACTIVE_STREAMS: int = 48   # simultaneous download/stream responses
+    MAX_REMUX: int = 2             # simultaneous FFmpeg audio-track streams
+    CHUNK_CACHE_MB: int = 64       # recently fetched parts kept in memory
     
     @property
     def admin_list(self):
