@@ -183,13 +183,20 @@
                 </div>
             </div>
             <div class="flex gap-3">
-                <a href="/stream/{{ file.short_code }}" class="btn-gradient px-6 py-3 rounded-xl font-bold flex items-center gap-2">
+                <a id="download-link" href="/dl/{{ file.short_code }}" class="btn-gradient px-6 py-3 rounded-xl font-bold flex items-center gap-2">
                     <i class="fas fa-download"></i> Download
                 </a>
                 <button onclick="copyLink()" class="glass px-6 py-3 rounded-xl font-bold flex items-center gap-2">
                     <i class="fas fa-copy"></i> Copy
                 </button>
             </div>
+        </div>
+
+        <div id="download-progress" class="mb-8" style="display:none;">
+            <div class="h-2 bg-white/10 rounded-full overflow-hidden">
+                <div id="download-bar" class="h-2 bg-indigo-500" style="width:0%"></div>
+            </div>
+            <div id="download-status" class="text-sm text-gray-400 mt-2"></div>
         </div>
 
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
@@ -203,7 +210,7 @@
             </div>
             <div class="bg-white/5 p-4 rounded-2xl text-center">
                 <span class="block text-gray-400 text-xs uppercase tracking-wider mb-1">Speed</span>
-                <span class="text-indigo-400 font-bold">Unlimited</span>
+                <span class="text-indigo-400 font-bold" id="speed-text">—</span>
             </div>
             <div id="audio-tracks-count" class="bg-white/5 p-4 rounded-2xl text-center">
                 <span class="block text-gray-400 text-xs uppercase tracking-wider mb-1">Audio</span>
@@ -231,11 +238,56 @@
 <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
 <script>
     const SHORT_CODE = '{{ file.short_code }}';
-    const ORIGINAL_SRC = '/stream/' + SHORT_CODE;
+    // Tags this tab's requests so it can read back their measured speed
+    const newId = () => Math.random().toString(36).slice(2, 12);
+    const STREAM_ID = newId();
+    const ORIGINAL_SRC = '/stream/' + SHORT_CODE + '?tid=' + STREAM_ID;
     const REMUX_BASE = '/remux/' + SHORT_CODE;
     let currentAudioTrack = -1;  // -1 = using original stream
     let tracksData = null;
     let player = null;
+
+    document.getElementById('video-source').src = ORIGINAL_SRC;
+    document.getElementById('player').load();
+
+    let downloadId = null;
+    document.getElementById('download-link').addEventListener('click', (event) => {
+        downloadId = newId();
+        event.currentTarget.href = '/dl/' + SHORT_CODE + '?tid=' + downloadId;
+        document.getElementById('download-progress').style.display = 'block';
+        document.getElementById('download-status').textContent = 'Starting...';
+    });
+
+    function formatEta(seconds) {
+        if (seconds === null) return '--';
+        const m = Math.floor(seconds / 60), s = seconds % 60;
+        return m ? m + 'm ' + s + 's' : s + 's';
+    }
+
+    async function readProgress(tid) {
+        const resp = await fetch('/api/progress/' + SHORT_CODE + '?tid=' + tid);
+        return resp.ok ? resp.json() : { found: false };
+    }
+
+    // Speeds are what the server measured leaving for this browser
+    async function pollProgress() {
+        try {
+            const download = downloadId ? await readProgress(downloadId) : { found: false };
+            if (download.found) {
+                document.getElementById('download-bar').style.width = download.percent + '%';
+                document.getElementById('download-status').textContent = download.active
+                    ? download.percent + '% · ' + download.speed_mbps + ' MB/s · ETA ' + formatEta(download.eta_seconds)
+                    : (download.percent >= 100 ? 'Sent in full' : 'Stopped at ' + download.percent + '%');
+            }
+            const current = download.found && download.active ? download : await readProgress(STREAM_ID);
+            document.getElementById('speed-text').textContent =
+                current.found && current.active ? current.speed_mbps + ' MB/s' : '—';
+        } catch (err) {
+            console.debug('Progress unavailable', err);
+        }
+        setTimeout(pollProgress, 1000);
+    }
+    pollProgress();
 
     // Initialize Plyr
     player = new Plyr('#player', {
