@@ -18,12 +18,17 @@ class Settings(BaseSettings):
     PORT: int = 8000
     DEBUG: bool = False
     SESSIONS: str = ""
+    # Admin panel (disabled while ADMIN_PASSWORD is empty)
+    ADMIN_USERNAME: str = "admin"
+    ADMIN_PASSWORD: str = ""
     # Transfer tuning
     STREAM_PARALLEL: int = 8       # 512KB parts fetched ahead per connection (1-16)
     MAX_TG_REQUESTS: int = 24      # Telegram file requests in flight, all users together
     MAX_ACTIVE_STREAMS: int = 48   # simultaneous download/stream responses
     MAX_REMUX: int = 2             # simultaneous FFmpeg audio-track streams
     CHUNK_CACHE_MB: int = 64       # recently fetched parts kept in memory
+    MAX_STREAMS_PER_IP: int = 12   # one visitor cannot take every slot
+    BOT_UPDATES: bool = True       # False: serve files without answering bot messages
     
     @property
     def admin_list(self):

@@ -11,8 +11,8 @@ MB = 1024 * 1024
 
 
 class Transfer:
-    def __init__(self, short_code, tid, start, end, size):
-        self.short_code, self.tid = short_code, tid
+    def __init__(self, short_code, tid, start, end, size, ip=""):
+        self.short_code, self.tid, self.ip = short_code, tid, ip
         self.start, self.end, self.size = start, end, size
         self.sent = 0
         self.began = time.monotonic()
@@ -37,6 +37,16 @@ class Transfer:
         return (self.sent - sent) / elapsed if elapsed > 0 else 0.0
 
 
+    def snapshot(self):
+        return {
+            "code": self.short_code[:4] + "…",
+            "sent_mb": round(self.sent / MB, 1),
+            "speed_mbps": round(self.speed() / MB, 2),
+            "percent": round(100 * (self.start + self.sent) / self.size, 1) if self.size else 0,
+            "seconds": round(time.monotonic() - self.began, 1),
+        }
+
+
 class Registry:
     def __init__(self):
         self.active = set()
@@ -46,6 +56,9 @@ class Registry:
         transfer = Transfer(*args)
         self.active.add(transfer)
         return transfer
+
+    def count_for(self, ip):
+        return sum(1 for t in self.active if t.ip == ip)
 
     def finish(self, t):
         t.finished = time.monotonic()

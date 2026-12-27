@@ -1,22 +1,17 @@
 from fastapi import APIRouter, Request, HTTPException, Depends
 from fastapi.templating import Jinja2Templates
 from app.database.connection import files_col, users_col, logs_col, settings
+import re
 import psutil
-import time
 
-router = APIRouter(prefix="/admin")
+from app.security import require_admin
+from app.streamer.transfers import registry
+
+router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
 templates = Jinja2Templates(directory="app/templates")
-
-# Simple admin auth check (placeholder)
-def is_admin(request: Request):
-    # In production, use proper session/cookie auth
-    return True
 
 @router.get("/")
 async def admin_dashboard(request: Request):
-    if not is_admin(request):
-        raise HTTPException(status_code=403)
-        
     total_users = await users_col.count_documents({})
     total_files = await files_col.count_documents({})
     
@@ -41,15 +36,23 @@ async def admin_users(request: Request):
 async def admin_files(request: Request, q: str = None):
     query = {}
     if q:
-        query = {"filename": {"$regex": q, "$options": "i"}}
+        query = {"filename": {"$regex": re.escape(q[:100]), "$options": "i"}}
     
     files = await files_col.find(query).sort("created_at", -1).to_list(100)
     return templates.TemplateResponse("admin/files.html", {"request": request, "files": files, "query": q})
 
 @router.post("/files/delete/{short_code}")
 async def delete_file(request: Request, short_code: str):
-    if not is_admin(request):
-        raise HTTPException(status_code=403)
-        
     await files_col.delete_one({"short_code": short_code})
     return {"status": "success"}
+
+@router.get("/stats")
+async def admin_stats():
+    """Live downloads/streams and this process's resource use."""
+    process = psutil.Process()
+    return {
+        "active_transfers": [t.snapshot() for t in registry.active],
+        "rss_mb": round(process.memory_info().rss / 1048576, 1),
+        "cpu_seconds": round(sum(process.cpu_times()[:2]), 2),
+        "open_connections": len(process.connections(kind="tcp")),
+    }

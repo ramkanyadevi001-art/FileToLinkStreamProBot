@@ -38,17 +38,26 @@ pip install -r requirements.txt
 ```
 
 ### 3. Configure Environment Variables
-Create a `.env` file in the root directory:
-```env
-API_ID=your_api_id
-API_HASH=your_api_hash
-BOT_TOKEN=your_bot_token
-DATABASE_URL=mongodb+srv://...
-BASE_URL=http://localhost:8000
-FORCE_SUB_CHANNELS=-100...
-CHANNEL_ID=-100...
-USER_SESSIONS=string_session1,string_session2
+Copy `.env.example` to `.env` and fill it in. `.env` is ignored by git; never commit it.
+In production set the same names as service variables.
+
+| Variable | Purpose |
+| --- | --- |
+| `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID` | required |
+| `MONGODB_URI`, `BASE_URL`, `CHANNEL_ID`, `FORCE_SUB_CHANNELS` | database, links, logging |
+| `ADMIN_PASSWORD` (`ADMIN_USERNAME`) | the `/admin` panel stays disabled until this is set |
+| `TG_CONNECTIONS` | parallel Telegram connections per data center, 1-8 (default 1) |
+| `STREAM_PARALLEL`, `MAX_TG_REQUESTS`, `CHUNK_CACHE_MB` | download engine tuning |
+| `MAX_ACTIVE_STREAMS`, `MAX_STREAMS_PER_IP`, `MAX_REMUX` | load limits |
+
+### Tests
+```bash
+pytest tests                      # app over a simulated Telegram, needs ffmpeg
+python tests/e2e.py <url> <file>  # watch page in Google Chrome (see the file header)
+bench/run.sh                      # before/after on a simulated Telegram
+bench/real.sh . label             # real Telegram, with a separate test bot
 ```
+`GET /health` reports readiness; `GET /admin/stats` shows active transfers, memory and CPU.
 
 ### 4. Run the Application
 ```bash
@@ -79,7 +88,7 @@ unban - Unban a user (Admin Only)
 │   ├── templates/      # Jinja2 HTML templates
 │   └── main.py         # FastAPI entry point
 ├── requirements.txt
-└── .env
+└── .env.example
 ```
 
 ## 🚀 Deployment
@@ -92,7 +101,7 @@ This bot is designed to be easily deployable on modern cloud platforms.
 3. Select **Python** as the environment.
 4. **Build Command**: `pip install -r requirements.txt`
 5. **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-6. Add all environment variables from `.env` in the **Environment** tab.
+6. Add the variables from `.env.example` in the **Environment** tab.
 
 ### ☁️ Deploy on Koyeb
 1. Create a new **Service**.
