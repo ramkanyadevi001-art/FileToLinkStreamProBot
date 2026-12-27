@@ -118,6 +118,7 @@ function load(url, at, play) {
     $('spinner-text').textContent = 'Loading';
     const rate = Number($('speed').value);
     video.src = url;
+    video.loop = $('loop').checked && remuxAudio === null;
     video.load();
     video.playbackRate = video.defaultPlaybackRate = rate;
     if (play) video.play().catch(() => {});
@@ -152,9 +153,16 @@ function seekTo(target) {
     updateTime(target);
 }
 
+let showRemaining = store.get('remaining') === '1';
+function showTime(at, total) {
+    const remaining = showRemaining && Number.isFinite(total);
+    $('time').classList.toggle('remaining', remaining);
+    $('time-now').textContent = remaining ? '-' + formatTime(Math.max(total - at, 0)) : formatTime(at);
+}
+
 function updateTime(at = position()) {
     const total = duration();
-    $('time-now').textContent = formatTime(at);
+    showTime(at, total);
     $('time-total').textContent = formatTime(total);
     if (Number.isFinite(total)) $('fact-duration').textContent = formatTime(total);
     if (!scrubbing) seekBar.value = Number.isFinite(total) && total ? Math.round(at / total * 1000) : 0;
@@ -253,14 +261,62 @@ function setSettings(open) {
     wake();
 }
 
+// Screen lock: playback continues, taps and keys are ignored until the button is held
+let locked = false;
+let holdTimer = null;
+function setLocked(value) {
+    locked = value;
+    if (value) setSettings(false);
+    player.classList.toggle('locked', value);
+    $('unlock').hidden = !value;
+    if (value) $('unlock').focus({ preventScroll: true });
+    else wake();
+}
+const stopHold = () => { clearTimeout(holdTimer); holdTimer = null; $('unlock').classList.remove('holding'); };
+const startHold = () => {
+    if (holdTimer) return;
+    $('unlock').classList.add('holding');
+    holdTimer = setTimeout(() => { stopHold(); setLocked(false); }, 800);
+};
+$('unlock').addEventListener('pointerdown', startHold);
+['pointerup', 'pointerleave', 'pointercancel', 'blur', 'keyup'].forEach((name) => $('unlock').addEventListener(name, stopHold));
+$('unlock').addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); startHold(); } });
+$('unlock').addEventListener('contextmenu', (event) => event.preventDefault());
+
+function rotate() {
+    const degrees = Number($('rotate').value);
+    const sideways = degrees % 180 !== 0;
+    video.classList.toggle('sideways', sideways);
+    // A quarter turn needs the picture sized to the box turned on its side
+    video.style.width = sideways ? player.clientHeight + 'px' : '';
+    video.style.height = sideways ? player.clientWidth + 'px' : '';
+    video.style.transform = (sideways ? 'translate(-50%, -50%) ' : '') + (degrees ? 'rotate(' + degrees + 'deg)' : '');
+}
+$('rotate').addEventListener('change', rotate);
+new ResizeObserver(rotate).observe(player);
+
+let repeatA = null;
+let repeatB = null;
+$('ab').addEventListener('click', () => {
+    if (repeatA === null) repeatA = position();
+    else if (repeatB === null && position() > repeatA + 0.5) { repeatB = position(); seekTo(repeatA); }
+    else repeatA = repeatB = null;
+    $('ab').textContent = repeatA === null ? 'Set A' : repeatB === null ? 'Set B (A ' + formatTime(repeatA) + ')'
+        : 'Clear ' + formatTime(repeatA) + '–' + formatTime(repeatB);
+});
+$('loop').addEventListener('change', () => { video.loop = $('loop').checked && remuxAudio === null; });
+
 const actions = {
     toggle, fullscreen, pip, theater,
+    lock: () => setLocked(true),
+    timemode: () => { showRemaining = !showRemaining; store.set('remaining', showRemaining ? '1' : ''); updateTime(); },
     back: () => skip(-10),
     forward: () => skip(10),
     mute: () => { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = 0.5; },
     settings: () => setSettings($('settings').hidden),
 };
 player.querySelectorAll('[data-action]').forEach((button) => button.addEventListener('click', () => {
+    if (locked) return;
     actions[button.dataset.action]();
     wake();
 }));
@@ -268,7 +324,13 @@ player.querySelectorAll('[data-action]').forEach((button) => button.addEventList
 // Mouse: click plays, double click is fullscreen. Touch: tap shows controls, double tap seeks.
 let lastTap = { time: 0, side: 0 };
 let clickTimer = null;
+// Only a press that began here counts: releasing after "hold to unlock" must not pause
+let pressed = false;
+$('gestures').addEventListener('pointerdown', () => { pressed = true; });
 $('gestures').addEventListener('pointerup', (event) => {
+    const began = pressed;
+    pressed = false;
+    if (locked || !began) return;
     player.focus({ preventScroll: true });
     if (!$('settings').hidden) return setSettings(false);
     if (event.pointerType === 'mouse') {
@@ -298,7 +360,7 @@ seekBar.addEventListener('input', () => {
     scrubbing = true;
     wake();
     const total = duration();
-    if (Number.isFinite(total)) $('time-now').textContent = formatTime(seekBar.value / 1000 * total);
+    showTime(seekBar.value / 1000 * total, total);
     seekBar.style.setProperty('--played', seekBar.value / 10 + '%');
 });
 seekBar.addEventListener('change', () => {
@@ -343,7 +405,15 @@ video.addEventListener('loadeddata', () => { settled(); status(video.paused ? 'R
 video.addEventListener('canplay', () => { settled(); if (video.paused) status('Ready'); });
 video.addEventListener('playing', () => { retries = 0; settled(); player.classList.add('playing'); status('Playing'); wake(); });
 video.addEventListener('pause', () => { player.classList.remove('playing'); status('Paused'); savePosition(); wake(); });
-video.addEventListener('ended', () => { store.remove(positionKey); status('Finished'); wake(); });
+video.addEventListener('ended', () => {
+    // video.loop covers the original file; converted audio has to be restarted here
+    if ($('loop').checked || repeatB !== null) {
+        seekTo(repeatB !== null ? repeatA : 0);
+        video.play().catch(() => {});
+        return;
+    }
+    store.remove(positionKey); status('Finished'); wake();
+});
 video.addEventListener('waiting', () => { player.classList.add('buffering'); $('spinner-text').textContent = 'Buffering'; status('Buffering'); });
 video.addEventListener('seeking', () => { if (!player.classList.contains('loading')) { player.classList.add('buffering'); $('spinner-text').textContent = 'Seeking'; } });
 video.addEventListener('seeked', () => { settled(); updateTime(); });
@@ -351,6 +421,7 @@ video.addEventListener('progress', () => updateTime());
 video.addEventListener('durationchange', () => updateTime());
 video.addEventListener('timeupdate', () => {
     if (pendingSeek !== null) return;
+    if (repeatB !== null && position() >= repeatB) return seekTo(repeatA);
     updateTime();
     if (Date.now() - lastSaved > 5000) { lastSaved = Date.now(); savePosition(); }
 });
@@ -376,7 +447,7 @@ video.addEventListener('error', () => {
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────
 document.addEventListener('keydown', (event) => {
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (locked || event.ctrlKey || event.metaKey || event.altKey) return;
     const tag = event.target.tagName;
     if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && event.target.type !== 'range')) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
@@ -415,6 +486,26 @@ let cues = [];
 let textTrack = null;
 const loadedSubtitles = new Map();   // option value -> cues
 let subtitleRequest = 0;
+let subtitleDelay = 0;
+
+player.querySelectorAll('[data-delay]').forEach((button) => button.addEventListener('click', () => {
+    const step = Number(button.dataset.delay);
+    subtitleDelay = step ? clamp(Math.round((subtitleDelay + step) * 10) / 10, -10, 10) : 0;
+    $('sub-delay').textContent = (subtitleDelay > 0 ? '+' : '') + subtitleDelay.toFixed(1) + 's';
+    refreshCues();
+}));
+
+const cueStyle = document.head.appendChild(document.createElement('style'));
+function styleCues() {
+    cueStyle.textContent = '#video::cue { font-size: ' + $('sub-size').value + '; color: ' + $('sub-color').value
+        + '; background: ' + $('sub-bg').value + '; }';
+}
+for (const id of ['sub-size', 'sub-color', 'sub-bg', 'sub-pos']) {
+    const saved = store.get(id);
+    if (saved && [...$(id).options].some((o) => o.value === saved)) $(id).value = saved;
+    $(id).addEventListener('change', () => { store.set(id, $(id).value); styleCues(); refreshCues(); });
+}
+styleCues();
 
 function parseSubtitles(text) {
     const time = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/g;
@@ -439,9 +530,10 @@ function refreshCues() {
     textTrack.mode = 'hidden';
     Array.from(textTrack.cues || []).forEach((cue) => textTrack.removeCue(cue));
     for (const item of cues) {
-        if (item.end <= offset) continue;
-        const cue = new VTTCue(Math.max(item.start - offset, 0), item.end - offset, item.text);
-        cue.line = -4;  // above the control bar
+        const end = item.end + subtitleDelay - offset;
+        if (end <= 0) continue;
+        const cue = new VTTCue(Math.max(item.start + subtitleDelay - offset, 0), end, item.text);
+        cue.line = Number($('sub-pos').value);  // -4 is just above the control bar
         textTrack.addCue(cue);
     }
     textTrack.mode = cues.length ? 'showing' : 'disabled';

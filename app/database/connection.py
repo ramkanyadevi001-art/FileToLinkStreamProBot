@@ -1,4 +1,5 @@
 from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 from typing import Optional
 import os
@@ -13,7 +14,7 @@ class Settings(BaseSettings):
     ADMINS: str = ""
     FORCE_SUB_CHANNELS: str = ""
     BASE_URL: str = "http://localhost:8000"
-    DEFAULT_EXPIRY: int = 24  # hours
+    DEFAULT_EXPIRY: int = 0   # hours; 0 = links never expire
     CHANNEL_ID: Optional[int] = None
     PORT: int = 8000
     DEBUG: bool = False
@@ -30,6 +31,17 @@ class Settings(BaseSettings):
     MAX_STREAMS_PER_IP: int = 12   # one visitor cannot take every slot
     BOT_UPDATES: bool = True       # False: serve files without answering bot messages
     
+    @model_validator(mode="after")
+    def normalise_base_url(self):
+        """Links need a scheme and no trailing slash; fall back to Railway's domain."""
+        url = self.BASE_URL.strip().rstrip("/")
+        domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
+        if url in ("", "http://localhost:8000") and domain:
+            url = domain
+        url = url or "http://localhost:8000"
+        self.BASE_URL = url if "://" in url else f"https://{url}"
+        return self
+
     @property
     def admin_list(self):
         return [int(x) for x in self.ADMINS.split(",") if x.strip()]

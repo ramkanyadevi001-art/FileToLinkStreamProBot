@@ -24,7 +24,9 @@ async def admin_dashboard(request: Request):
         "total_users": total_users,
         "total_files": total_files,
         "cpu": cpu_usage,
-        "ram": ram_usage
+        "ram": ram_usage,
+        "active": len(registry.active),
+        "totals": registry.totals,
     })
 
 @router.get("/users")
@@ -51,6 +53,7 @@ async def admin_stats():
     """Live downloads/streams and this process's resource use."""
     process = psutil.Process()
     return {
+        "totals": registry.totals,
         "active_transfers": [t.snapshot() for t in registry.active],
         "rss_mb": round(process.memory_info().rss / 1048576, 1),
         "cpu_seconds": round(sum(process.cpu_times()[:2]), 2),

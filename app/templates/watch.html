@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0b0b12">
     <title>{{ file.filename }} · CantarellaBots</title>
     <link rel="icon" href="data:,">
-    <link rel="stylesheet" href="/static/player.css?v=2">
+    <link rel="stylesheet" href="/static/player.css?v=3">
 </head>
 {% set mime = file.mime_type or '' %}
 {% set playable = mime.startswith('video/') or mime.startswith('audio/') %}
@@ -51,8 +51,9 @@
                 <button type="button" class="icon desktop" data-action="forward" aria-label="Forward 10 seconds" title="Forward 10s (L)"><svg viewBox="0 0 24 24"><use href="#i-forward"/></svg></button>
                 <button type="button" class="icon" data-action="mute" aria-label="Mute or unmute" title="Mute (M)"><svg viewBox="0 0 24 24" class="i-sound"><use href="#i-volume"/></svg><svg viewBox="0 0 24 24" class="i-muted"><use href="#i-mute"/></svg></button>
                 <input type="range" id="volume" class="volume" min="0" max="1" step="0.05" value="1" aria-label="Volume">
-                <span class="time"><span id="time-now">0:00</span> / <span id="time-total">--:--</span></span>
+                <button type="button" class="time" id="time" data-action="timemode" title="Show remaining time"><span id="time-now">0:00</span><span id="time-rest"> / <span id="time-total">--:--</span></span></button>
                 <span class="grow"></span>
+                <button type="button" class="icon" data-action="lock" aria-label="Lock controls" title="Lock controls"><svg viewBox="0 0 24 24"><use href="#i-lock"/></svg></button>
                 <button type="button" class="icon" data-action="settings" aria-label="Settings" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24"><use href="#i-settings"/></svg></button>
                 <button type="button" class="icon desktop" data-action="theater" aria-label="Theater mode" title="Theater mode (T)"><svg viewBox="0 0 24 24"><use href="#i-theater"/></svg></button>
                 <button type="button" class="icon" data-action="pip" id="pip" aria-label="Picture in picture" title="Picture in picture (P)" hidden><svg viewBox="0 0 24 24"><use href="#i-pip"/></svg></button>
@@ -60,12 +61,14 @@
             </div>
         </div>
 
+        <button type="button" id="unlock" class="unlock" hidden><svg viewBox="0 0 24 24"><use href="#i-lock"/></svg><span>Hold to unlock</span></button>
+
         <div id="settings" class="settings" hidden>
             <label>Speed
                 <select id="speed">
                     <option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="0.75">0.75x</option>
                     <option value="1" selected>1x (normal)</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option>
-                    <option value="1.75">1.75x</option><option value="2">2x</option>
+                    <option value="1.75">1.75x</option><option value="2">2x</option><option value="2.5">2.5x</option><option value="3">3x</option>
                 </select>
             </label>
             <label id="audio-row" hidden>Audio
@@ -77,6 +80,29 @@
             <label class="file-pick">Load .srt / .vtt from this device
                 <input type="file" id="subtitle-file" accept=".srt,.vtt,text/vtt">
             </label>
+            <div class="row delay"><span>Subtitle delay</span>
+                <span><button type="button" data-delay="-0.1" aria-label="Subtitles 0.1 seconds earlier">−</button>
+                <output id="sub-delay">0.0s</output>
+                <button type="button" data-delay="0.1" aria-label="Subtitles 0.1 seconds later">+</button>
+                <button type="button" data-delay="0">Reset</button></span>
+            </div>
+            <label>Text size
+                <select id="sub-size"><option value="80%">Small</option><option value="100%" selected>Normal</option><option value="140%">Large</option><option value="180%">Extra large</option></select>
+            </label>
+            <label>Text colour
+                <select id="sub-color"><option value="#fff" selected>White</option><option value="#ff0">Yellow</option><option value="#0ff">Cyan</option><option value="#0f0">Green</option></select>
+            </label>
+            <label>Background
+                <select id="sub-bg"><option value="rgba(0,0,0,.72)" selected>Dark</option><option value="#000">Solid black</option><option value="transparent">None</option></select>
+            </label>
+            <label>Position
+                <select id="sub-pos"><option value="-4" selected>Bottom</option><option value="1">Top</option></select>
+            </label>
+            <label>Rotate
+                <select id="rotate"><option value="0" selected>0° (reset)</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select>
+            </label>
+            <label class="check">Loop video <input type="checkbox" id="loop"></label>
+            <div class="row"><span>A-B repeat</span><button type="button" id="ab">Set A</button></div>
             <div class="row"><span>Quality</span><span id="quality">Original</span></div>
         </div>
     </div>
@@ -131,11 +157,12 @@
     <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm18.3 0-1.4-1.4L17.5 10l-2.4-2.4L13.7 9l2.4 2.4-2.4 2.4 1.4 1.4 2.4-2.4 2.4 2.4 1.4-1.4-2.4-2.4z" fill="currentColor" transform="translate(0 .6)"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h10v2H3zm14 0h4v2h-4zM14 4h2v6h-2zM3 16h4v2H3zm8 0h10v2H11zm-3-2h2v6H8z" fill="currentColor"/></symbol>
     <symbol id="i-theater" viewBox="0 0 24 24"><path d="M3 6h18v12H3zm2 2v8h14V8z" fill="currentColor"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2h2v11H5V10zm2 0h6V8a3 3 0 0 0-6 0z" fill="currentColor"/></symbol>
     <symbol id="i-pip" viewBox="0 0 24 24"><path d="M3 4h18v16H3zm2 2v12h14V6zm6 5h7v5h-7z" fill="currentColor"/></symbol>
     <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z" fill="currentColor"/></symbol>
 </svg>
 
 <script id="file-data" type="application/json">{{ {"code": file.short_code, "mime": mime}|tojson }}</script>
-<script src="/static/player.js?v=2"></script>
+<script src="/static/player.js?v=3"></script>
 </body>
 </html>

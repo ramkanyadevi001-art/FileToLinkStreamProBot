@@ -13,6 +13,7 @@ from app.streamer.transfers import registry
 from app.streamer.probe import probe_tracks
 from app.bot.main import register_handlers
 from app.admin.routes import router as admin_router
+from app.security import SecurityHeaders
 from fastapi.middleware.gzip import GZipMiddleware
 from collections import OrderedDict
 import datetime
@@ -35,6 +36,7 @@ from contextlib import asynccontextmanager
 probes = {}
 subtitle_jobs = {}
 subtitle_cache = OrderedDict()
+MAX_PROBES = 4  # each one is an ffprobe process
 
 
 @asynccontextmanager
@@ -72,6 +74,7 @@ class PageGZipMiddleware(GZipMiddleware):
             await super().__call__(scope, receive, send)
 
 app.add_middleware(PageGZipMiddleware, minimum_size=1000)
+app.add_middleware(SecurityHeaders)
 
 # Mount Static Files & Templates
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
@@ -104,6 +107,7 @@ async def index(request: Request):
 @app.get("/watch/{short_code}")
 async def watch_page(request: Request, short_code: str):
     file_data = await find_file(short_code)
+    await files_col.update_one({"short_code": short_code}, {"$inc": {"access_count": 1}})
     return templates.TemplateResponse("watch.html", {
         "request": request,
         "file": file_data,
@@ -157,6 +161,9 @@ async def tracks_for(request: Request, short_code: str) -> dict:
     # Viewers opening the same page together share one probe
     task = probes.get(short_code)
     if task is None:
+        if len(probes) >= MAX_PROBES:
+            raise HTTPException(status_code=503, detail="Server is busy, try again shortly",
+                                headers={"Retry-After": "5"})
         url = internal_url(request, short_code)
         task = probes[short_code] = asyncio.create_task(probe_and_cache(short_code, url))
         task.add_done_callback(lambda _: probes.pop(short_code, None))

@@ -38,6 +38,30 @@ def may_render_inline(mime_type: str) -> bool:
     return mime.startswith(_INLINE_PREFIXES) or mime in _INLINE_IMAGES
 
 
+class SecurityHeaders:
+    """Plain ASGI, so streaming responses are not buffered or wrapped."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        extra = [(b"x-content-type-options", b"nosniff"),
+                 # Link codes are secrets: never send them to other sites as a referrer
+                 (b"referrer-policy", b"same-origin")]
+        if scope["path"].startswith("/admin"):
+            extra += [(b"x-frame-options", b"DENY"), (b"cache-control", b"no-store")]
+
+        async def add(message):
+            if message["type"] == "http.response.start":
+                names = {name for name, _ in message["headers"]}
+                message["headers"] = [*message["headers"], *(h for h in extra if h[0] not in names)]
+            await send(message)
+
+        await self.app(scope, receive, add)
+
+
 def client_ip(request: Request) -> str:
     # Railway's edge sets X-Real-IP; fall back to the socket for local runs
     return request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown")
