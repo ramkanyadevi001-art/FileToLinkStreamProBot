@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     PORT: int = 8000
     DEBUG: bool = False
     SESSIONS: str = ""
-    LIBRARY_CHANNEL_ID: Optional[int] = None  # channel to index; defaults to CHANNEL_ID
+    SOURCE_CHANNEL_ID: Optional[int] = None  # study channel to index (never CHANNEL_ID by default)
     JOIN_URL: str = ""              # shown as a "Join Channel" button when set
     # Admin panel (disabled while ADMIN_PASSWORD is empty)
     ADMIN_USERNAME: str = "admin"

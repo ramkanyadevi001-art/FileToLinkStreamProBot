@@ -16,7 +16,8 @@ No user session is needed.
 
 ## Channel access
 1. Add the bot to the channel as an administrator (reading posts is enough).
-2. The channel is `LIBRARY_CHANNEL_ID`, or `CHANNEL_ID` when that is unset (the `-100…` id).
+2. Set `SOURCE_CHANNEL_ID` to the study channel's `-100…` id. `CHANNEL_ID` stays the bot's log channel
+   and is never scanned; without `SOURCE_CHANNEL_ID` the library is off.
 3. Press Start in the bot from the `OWNER_ID` account, or it cannot send you files.
 
 ## Admin commands (private chat with the bot; OWNER_ID and ADMINS)
@@ -57,7 +58,7 @@ Merge the pull request; the Dockerfile and `/health` check are unchanged. Keep o
 would run two bots and two scans).
 
 Variables: `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID`, `MONGODB_URI` (required); `ADMINS`,
-`CHANNEL_ID`, `LIBRARY_CHANNEL_ID`, `BASE_URL`, `ADMIN_PASSWORD`, `ADMIN_USERNAME`, `JOIN_URL`,
+`CHANNEL_ID`, `SOURCE_CHANNEL_ID` (needed for the library), `BASE_URL`, `ADMIN_PASSWORD`, `ADMIN_USERNAME`, `JOIN_URL`,
 `REDIS_URL`, `FORCE_SUB_CHANNELS`, `DEFAULT_EXPIRY`, `PORT` (optional). `DEFAULT_EXPIRY` does not
 apply to library links.
 
