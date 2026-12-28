@@ -16,7 +16,7 @@ os.chdir(app_dir)
 sys.path.insert(0, os.getcwd())
 # Override anything a local .env holds: this never talks to real services
 os.environ.update(API_ID="1", API_HASH="x", BOT_TOKEN="x", OWNER_ID="1", CHANNEL_ID="1", PORT=str(port),
-                  MONGODB_URI="mongodb://127.0.0.1:1", REDIS_URL="redis://127.0.0.1:1", SESSIONS="")
+                  MONGODB_URI="mongodb://127.0.0.1:1", REDIS_URL="redis://127.0.0.1:1", SESSIONS="", BOT_UPDATES="0")
 os.environ.setdefault("CHUNK_CACHE_MB", "0")  # otherwise repeat runs measure the cache, not the engine
 
 import uvicorn

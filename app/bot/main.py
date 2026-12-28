@@ -11,6 +11,13 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+BRAND = "𝐏𝐚𝐰𝐚𝐧 𝐒𝐚𝐢𝐧𝐢"
+
+
+def join_buttons():
+    return [[Button.url("Join Channel", settings.JOIN_URL)]] if settings.JOIN_URL else None
+
+
 def register_handlers(bot):
     @bot.on(events.NewMessage(pattern='/start'))
     async def start_handler(event):
@@ -49,19 +56,19 @@ def register_handlers(bot):
                 "❌ **Access Denied!**\n\n"
                 "You must join our channels to use this bot.\n"
                 "Please join and then send /start again.",
-                buttons=[[Button.url("Join Channel", "https://t.me/cantarellabots")]]
+                buttons=join_buttons()
             )
 
         await event.respond(
-            "👋 Welcome to CantarellaBots Media Streamer!\n\n"
+            f"👋 Welcome to {BRAND} Media Streamer!\n\n"
             "Send me any media file and I will generate a direct high-speed download/stream link for you.",
             buttons=[
-                [Button.url("Join Channel", "https://t.me/cantarellabots"), Button.url("Developer", "https://t.me/cantarella_wuwa")],
+                *(join_buttons() or []),
                 [Button.inline("Help", b"help"), Button.inline("About", b"about")]
             ]
         )
 
-    @bot.on(events.NewMessage(func=lambda e: e.media))
+    @bot.on(events.NewMessage(func=lambda e: e.media and e.chat_id != settings.SOURCE_CHANNEL_ID))
     async def media_handler(event):
         # Ban Check
         user_data = await users_col.find_one({"user_id": event.sender_id})
@@ -77,7 +84,7 @@ def register_handlers(bot):
             await event.reply(
                 "❌ **Access Denied!**\n\n"
                 "You must join our channels to use this bot.",
-                buttons=[[Button.url("Join Channel", "https://t.me/cantarellabots")]]
+                buttons=join_buttons()
             )
             return
 
@@ -176,10 +183,8 @@ def register_handlers(bot):
     @bot.on(events.CallbackQuery(pattern=b'about'))
     async def about_callback(event):
         await event.answer(
-            "🤖 CantarellaBots Media Streamer\n\n"
-            "This bot allows you to stream and download Telegram media at high speeds.\n\n"
-            "Channel: @cantarellabots\n"
-            "Developer: @cantarella_wuwa",
+            f"🤖 {BRAND} Media Streamer\n\n"
+            "This bot allows you to stream and download Telegram media at high speeds.",
             alert=True
         )
 
@@ -198,13 +203,12 @@ def register_handlers(bot):
         await event.reply(
             "Send me a video, audio file, photo or document and I reply with a download link "
             "and a watch link. Use the **Delete Link** button under a reply to revoke it.\n\n"
-            "/start - start the bot\n/help - this message\n/about - about the bot\n/status - server status"
+            "/start - start the bot\n/help - this message\n/about - about the bot\n/status - server status\n/library - library commands (admin)"
         )
 
     @bot.on(events.NewMessage(pattern=r'^/about(@\w+)?$'))
     async def about_handler(event):
-        await event.reply("CantarellaBots Media Streamer: download and watch links for Telegram files.\n"
-                          "Channel: @cantarellabots\nDeveloper: @cantarella_wuwa")
+        await event.reply(f"{BRAND} Media Streamer: download and watch links for Telegram files.")
 
     @bot.on(events.NewMessage(pattern=r'^/status(@\w+)?$'))
     async def status_handler(event):
