@@ -12,6 +12,8 @@ from app.streamer.fetcher import MediaGone
 from app.streamer.transfers import registry
 from app.streamer.probe import probe_tracks
 from app.bot.main import register_handlers
+from app.library.commands import create_library, register_library_handlers
+from app.library.organize import organize
 from app.admin.routes import router as admin_router
 from app.security import SecurityHeaders
 from fastapi.middleware.gzip import GZipMiddleware
@@ -46,10 +48,21 @@ async def lifespan(app: FastAPI):
     await session_manager.start()
     if settings.BOT_UPDATES:
         register_handlers(session_manager.bot_client)
+    catch_up = None
+    if settings.BOT_UPDATES:
+        library = create_library()
+        if library.channel_id:
+            try:
+                await library.create_indexes()
+            except Exception as e:
+                logger.error("Could not create the library index: %s", type(e).__name__)
+        register_library_handlers(session_manager.bot_client, library)
+        if library.channel_id:
+            catch_up = asyncio.create_task(library.catch_up())
     logger.info("Application started")
     yield
     # Shutdown logic: stop background FFmpeg work, then close Telegram connections
-    jobs = [*subtitle_jobs.values(), *probes.values()]
+    jobs = [*subtitle_jobs.values(), *probes.values(), *([catch_up] if catch_up else [])]
     for job in jobs:
         job.cancel()
     await asyncio.gather(*jobs, return_exceptions=True)
@@ -92,7 +105,7 @@ async def health():
 async def find_file(short_code: str) -> dict:
     """The file behind a link, refusing links that have expired."""
     file_data = await files_col.find_one({"short_code": short_code})
-    if not file_data:
+    if not file_data or file_data.get("deleted"):
         raise HTTPException(status_code=404, detail="Link not found or expired")
     expiry = file_data.get("expiry_time")
     if expiry and expiry < datetime.datetime.utcnow():
@@ -111,8 +124,26 @@ async def watch_page(request: Request, short_code: str):
     return templates.TemplateResponse("watch.html", {
         "request": request,
         "file": file_data,
-        "base_url": settings.BASE_URL
+        "base_url": settings.BASE_URL,
+        "playlist": await playlist_for(file_data),
     })
+
+
+async def playlist_for(file_data: dict):
+    """The other videos of this library folder, in channel order."""
+    if not file_data.get("library"):
+        return None
+    library = create_library()
+    library.channel_id = file_data["chat_id"]
+    folders, _ = organize(await library.items(), await library.rules())
+    for folder in folders:
+        codes = [v["short_code"] for v in folder["videos"]]
+        if file_data["short_code"] in codes:
+            at = codes.index(file_data["short_code"])
+            return {"name": folder["name"], "videos": folder["videos"], "current": file_data["short_code"],
+                    "previous": folder["videos"][at - 1] if at else None,
+                    "next": folder["videos"][at + 1] if at + 1 < len(codes) else None}
+    return None
 
 
 async def load_media(file_data):
