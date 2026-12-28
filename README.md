@@ -1,4 +1,4 @@
-# 🚀 CantarellaBots Media Streamer
+# 🚀 𝐏𝐚𝐰𝐚𝐧 𝐒𝐚𝐢𝐧𝐢 Media Streamer
 
 A high-performance Telegram media streaming and direct link generator bot built with FastAPI and Telethon. Designed for extreme speed.
 

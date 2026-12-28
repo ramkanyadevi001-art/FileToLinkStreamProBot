@@ -12,7 +12,7 @@ _basic = HTTPBasic(auto_error=False, realm="admin")
 # Types a browser may render from this origin. Anything else (HTML, SVG, XML...)
 # uploaded by a Telegram user is forced to download so it cannot run scripts here.
 _INLINE_PREFIXES = ("video/", "audio/")
-_INLINE_IMAGES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+_INLINE_EXACT = {"image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"}
 
 
 def require_admin(request: Request, credentials: HTTPBasicCredentials = Depends(_basic)):
@@ -35,7 +35,7 @@ def require_admin(request: Request, credentials: HTTPBasicCredentials = Depends(
 
 def may_render_inline(mime_type: str) -> bool:
     mime = (mime_type or "").split(";")[0].strip().lower()
-    return mime.startswith(_INLINE_PREFIXES) or mime in _INLINE_IMAGES
+    return mime.startswith(_INLINE_PREFIXES) or mime in _INLINE_EXACT
 
 
 class SecurityHeaders:

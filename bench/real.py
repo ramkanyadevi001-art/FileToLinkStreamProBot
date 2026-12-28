@@ -18,7 +18,7 @@ os.chdir(app_dir)
 sys.path.insert(0, os.getcwd())
 os.environ.update(API_ID=os.environ["TEST_API_ID"], API_HASH=os.environ["TEST_API_HASH"],
                   BOT_TOKEN=os.environ["TEST_BOT_TOKEN"], OWNER_ID="1", CHANNEL_ID="1", PORT=str(port),
-                  MONGODB_URI="mongodb://127.0.0.1:1", REDIS_URL="redis://127.0.0.1:1", SESSIONS="")
+                  MONGODB_URI="mongodb://127.0.0.1:1", REDIS_URL="redis://127.0.0.1:1", SESSIONS="", BOT_UPDATES="0")
 os.environ.setdefault("CHUNK_CACHE_MB", "0")  # otherwise repeat runs measure the cache
 
 import uvicorn

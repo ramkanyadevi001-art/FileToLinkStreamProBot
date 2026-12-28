@@ -4,16 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#0b0b12">
-    <title>{{ file.filename }} · CantarellaBots</title>
+    <title>{{ file.filename }} · 𝐏𝐚𝐰𝐚𝐧 𝐒𝐚𝐢𝐧𝐢</title>
     <link rel="icon" href="data:,">
-    <link rel="stylesheet" href="/static/player.css?v=3">
+    <link rel="stylesheet" href="/static/player.css?v=4">
 </head>
 {% set mime = file.mime_type or '' %}
 {% set playable = mime.startswith('video/') or mime.startswith('audio/') %}
 <body>
 <header class="top">
-    <a class="brand" href="/">Cantarella<span>Bots</span></a>
-    <a class="join" href="https://t.me/cantarellabots" target="_blank" rel="noopener">Join Channel</a>
+    <a class="brand" href="/">𝐏𝐚𝐰𝐚𝐧 𝐒𝐚𝐢𝐧𝐢</a>
 </header>
 
 <main id="page">
@@ -108,6 +107,23 @@
     </div>
     {% endif %}
 
+    {% if playlist %}
+    <nav class="card playlist" aria-label="Playlist">
+        <div class="actions">
+            {% if playlist.previous %}<a class="btn" id="previous" href="/watch/{{ playlist.previous.short_code }}">⏮ पिछला</a>{% endif %}
+            {% if playlist.next %}<a class="btn primary" id="next" href="/watch/{{ playlist.next.short_code }}">अगला ⏭</a>{% endif %}
+        </div>
+        <details open>
+            <summary>{{ playlist.name }} ({{ playlist.videos|length }})</summary>
+            <ol>
+                {% for video in playlist.videos %}
+                <li><a href="/watch/{{ video.short_code }}" {% if video.short_code == playlist.current %}aria-current="true"{% endif %}>{{ video.title }}</a></li>
+                {% endfor %}
+            </ol>
+        </details>
+    </nav>
+    {% endif %}
+
     <section class="card">
         <h1>{{ file.filename }}</h1>
         <dl class="facts">
@@ -142,10 +158,7 @@
         {% endif %}
     </section>
 
-    <footer>
-        <a href="https://t.me/cantarellabots" target="_blank" rel="noopener">@CantarellaBots</a> ·
-        <a href="https://t.me/cantarella_wuwa" target="_blank" rel="noopener">Developer @cantarella_wuwa</a>
-    </footer>
+    <footer>𝐏𝐚𝐰𝐚𝐧 𝐒𝐚𝐢𝐧𝐢</footer>
 </main>
 
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none">

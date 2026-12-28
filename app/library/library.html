@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>__TITLE__</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Noto Sans Devanagari", "Nirmala UI", system-ui, sans-serif; color: #43405a;
+         background: linear-gradient(160deg, #fdf2f8 0%, #eef2ff 50%, #ecfdf5 100%) fixed; min-height: 100vh; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { text-align: center; font-size: clamp(1.7rem, 6vw, 2.5rem); margin: 18px 0 30px; color: #5b4b8a; }
+  [hidden] { display: none !important; }
+  .folders { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 30px 18px; }
+  .folder { position: relative; display: block; margin-top: 16px; padding: 30px 16px 22px; border: 0; cursor: pointer;
+            border-radius: 4px 20px 20px 20px; background: var(--c); color: inherit; font: inherit; text-align: center;
+            box-shadow: 0 8px 22px rgba(91, 75, 138, .14); transition: transform .15s; }
+  .folder::before { content: ""; position: absolute; left: 0; top: -15px; width: 44%; height: 16px;
+                    border-radius: 14px 14px 0 0; background: var(--t); }
+  .folder:hover, .folder:focus-visible { transform: translateY(-4px); }
+  .folder b { display: block; font-size: 1.3rem; overflow-wrap: anywhere; }
+  .folder small { display: block; margin-top: 6px; opacity: .75; }
+  .bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 18px; }
+  .bar h2 { flex: 1 1 200px; color: #5b4b8a; overflow-wrap: anywhere; }
+  .back, input { font: inherit; border: 2px solid #ddd6fe; border-radius: 999px; padding: 9px 18px; background: #fff; color: inherit; }
+  .back { cursor: pointer; }
+  input { width: 100%; outline: none; }
+  input:focus { border-color: #a78bfa; }
+  h3 { margin: 24px 0 10px; color: #6d5ba6; }
+  .item { display: flex; gap: 14px; align-items: center; background: #fff; border-radius: 18px; padding: 12px;
+          margin-bottom: 12px; box-shadow: 0 4px 14px rgba(91, 75, 138, .10); }
+  .item svg { flex: 0 0 62px; }
+  .info { flex: 1; min-width: 0; }
+  .info b { display: block; overflow-wrap: anywhere; }
+  .info small { opacity: .65; }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .links a { text-decoration: none; color: #43405a; padding: 6px 14px; border-radius: 999px; background: #ede9fe; font-size: .92rem; }
+  .links a.main { background: #fbcfe8; }
+  .empty { text-align: center; opacity: .7; padding: 24px; }
+  footer { text-align: center; margin-top: 40px; color: #8b7fb0; font-size: 1.05rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>__TITLE__</h1>
+  <section id="home" class="folders"></section>
+  <section id="folder" hidden>
+    <div class="bar">
+      <button type="button" class="back" id="back">← वापस</button>
+      <h2 id="name"></h2>
+      <input id="search" type="search" placeholder="इस folder में खोजें" aria-label="इस folder में खोजें">
+    </div>
+    <div id="list"></div>
+  </section>
+  <footer>__BRAND__</footer>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var folders = JSON.parse(document.getElementById("data").textContent);
+  var colors = [["#fbcfe8", "#f9a8d4"], ["#c7d2fe", "#a5b4fc"], ["#bbf7d0", "#86efac"],
+                ["#fde68a", "#fcd34d"], ["#ddd6fe", "#c4b5fd"], ["#bae6fd", "#7dd3fc"], ["#fed7aa", "#fdba74"]];
+  var art = {
+    video: '<svg width="62" height="62" viewBox="0 0 62 62" aria-hidden="true"><rect width="62" height="62" rx="16" fill="#fce7f3"/><rect x="11" y="16" width="40" height="30" rx="7" fill="#f9a8d4"/><path d="M27 24l12 7-12 7z" fill="#fff"/></svg>',
+    pdf: '<svg width="62" height="62" viewBox="0 0 62 62" aria-hidden="true"><rect width="62" height="62" rx="16" fill="#dcfce7"/><path d="M18 11h19l9 9v31H18z" fill="#fff" stroke="#4ade80" stroke-width="2"/><path d="M37 11v9h9" fill="#bbf7d0"/><path d="M24 28h16M24 34h16M24 40h10" stroke="#4ade80" stroke-width="2.5" stroke-linecap="round"/></svg>'
+  };
+  var home = document.getElementById("home"), view = document.getElementById("folder"),
+      list = document.getElementById("list"), search = document.getElementById("search"), current = null;
+
+  function el(tag, text, cls) {
+    var node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function size(bytes) {
+    if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + " KB";
+    return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + " GB" : (bytes / 1048576).toFixed(1) + " MB";
+  }
+  function count(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+  function link(label, url, cls) {
+    var a = el("a", label, cls);
+    a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    return a;
+  }
+  function row(item, kind) {
+    var box = el("article", "", "item"), info = el("div", "", "info"), links = el("div", "", "links");
+    box.innerHTML = art[kind];
+    info.append(el("b", item.title), el("small", size(item.size)));
+    links.append(kind === "video" ? link("▶ देखें", item.watch, "main") : link("📖 PDF खोलें", item.open, "main"),
+                 link("⬇ Download", item.download));
+    info.append(links);
+    box.append(info);
+    return box;
+  }
+  function draw() {
+    var query = search.value.trim().toLocaleLowerCase(), shown = 0;
+    list.textContent = "";
+    [["videos", "video", "Video lessons"], ["pdfs", "pdf", "PDF notes"]].forEach(function (group) {
+      var items = current[group[0]].filter(function (i) {
+        return (i.title + " " + i.file).toLocaleLowerCase().indexOf(query) !== -1;
+      });
+      if (!items.length) return;
+      shown += items.length;
+      list.append(el("h3", group[2]));
+      items.forEach(function (i) { list.append(row(i, group[1])); });
+    });
+    if (!shown) list.append(el("p", "कुछ नहीं मिला", "empty"));
+  }
+  function route() {
+    var match = /^#f(\d+)$/.exec(location.hash);
+    current = match ? folders[+match[1]] || null : null;
+    home.hidden = !!current;
+    view.hidden = !current;
+    if (current) {
+      document.getElementById("name").textContent = current.name;
+      search.value = "";
+      draw();
+    }
+    window.scrollTo(0, 0);
+  }
+  folders.forEach(function (folder, index) {
+    var card = el("button", "", "folder");
+    card.type = "button";
+    card.style.setProperty("--c", colors[index % colors.length][0]);
+    card.style.setProperty("--t", colors[index % colors.length][1]);
+    card.append(el("b", folder.name), el("small", count(folder.videos.length, "video") + " · " + count(folder.pdfs.length, "PDF")));
+    card.addEventListener("click", function () { location.hash = "f" + index; });
+    home.append(card);
+  });
+  search.addEventListener("input", draw);
+  document.getElementById("back").addEventListener("click", function () { location.hash = ""; });
+  window.addEventListener("hashchange", route);
+  route();
+})();
+</script>
+</body>
+</html>
