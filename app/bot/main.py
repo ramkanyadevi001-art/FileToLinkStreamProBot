@@ -68,7 +68,7 @@ def register_handlers(bot):
             ]
         )
 
-    @bot.on(events.NewMessage(func=lambda e: e.media and e.chat_id != (settings.LIBRARY_CHANNEL_ID or settings.CHANNEL_ID)))
+    @bot.on(events.NewMessage(func=lambda e: e.media and e.chat_id != settings.SOURCE_CHANNEL_ID))
     async def media_handler(event):
         # Ban Check
         user_data = await users_col.find_one({"user_id": event.sender_id})

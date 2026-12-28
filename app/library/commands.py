@@ -27,9 +27,8 @@ HELP = """📚 Library commands
 
 
 def create_library() -> Library:
-    channel = settings.LIBRARY_CHANNEL_ID or settings.CHANNEL_ID
-    return Library(lambda: session_manager.bot_client, files_col, settings_col,
-                   base_url=settings.BASE_URL, channel_id=channel, owner_id=settings.OWNER_ID)
+    return Library(lambda: session_manager.bot_client, files_col, settings_col, base_url=settings.BASE_URL,
+                   channel_id=settings.SOURCE_CHANNEL_ID, owner_id=settings.OWNER_ID)
 
 
 def describe(state: dict) -> str:
@@ -62,7 +61,15 @@ def register_library_handlers(bot, library: Library):
 
     async def run_scan(event, mode, argument=""):
         link = re.search(r"(\d+)\s*$", argument)
-        status = await event.reply("🔎 Scan शुरू…")
+        if not library.channel_id:
+            return await event.reply("SOURCE_CHANNEL_ID set नहीं है, इसलिए scan नहीं हो सकता।")
+        try:  # also proves the bot can see the channel, and shows which one it is
+            title = (await bot.get_entity(library.channel_id)).title
+        except Exception as e:
+            logger.error("source channel not accessible: %s", type(e).__name__)
+            return await event.reply(f"❌ Source channel {library.channel_id} नहीं खुला ({type(e).__name__})।\n"
+                                     "Bot को उस channel में admin बनाएँ, फिर /scan भेजें।", parse_mode=None)
+        status = await event.reply(f"🔎 Scan शुरू: {title}", parse_mode=None)
         last_edit = time.monotonic()
 
         async def progress(stats):
@@ -84,6 +91,8 @@ def register_library_handlers(bot, library: Library):
             return await status.edit(f"❌ Scan रुक गया: {type(e).__name__}\nजाँचें कि bot channel में admin है, "
                                      "फिर /scan से वहीं से शुरू करें।")
         await status.edit("✅ " + describe(state))
+        if state.get("status") == "done" and not await library.items():
+            return await event.reply("कोई video या PDF नहीं मिला। SOURCE_CHANNEL_ID और bot का admin access जाँचें।")
         if state.get("status") == "done" and state.get("videos", 0) + state.get("pdfs", 0) + state.get("removed", 0):
             await library.publish_and_report()
 
