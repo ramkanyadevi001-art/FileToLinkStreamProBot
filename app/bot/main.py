@@ -2,7 +2,8 @@ from telethon import events, Button
 from app.streamer.manager import session_manager
 from app.database.connection import files_col, users_col, settings
 from app.models.schemas import FileMetadata, User
-from app.utils.helpers import generate_short_code
+from app.utils.helpers import generate_short_code, expiry_for
+from app.streamer.transfers import registry
 from app.utils.fsub import is_user_fsubbed
 from app.utils.rate_limit import check_rate_limit
 import datetime
@@ -108,8 +109,7 @@ def register_handlers(bot):
 
         short_code = generate_short_code()
        
-        # ✅ FIX: Permanent links (never expire)
-        expiry_time = None  # ← यह बदलाव – अब लिंक कभी एक्सपायर नहीं होंगे
+        expiry_time = expiry_for(settings.DEFAULT_EXPIRY)
        
         file_meta = FileMetadata(
             file_id=file_id,
@@ -121,7 +121,7 @@ def register_handlers(bot):
             short_code=short_code,
             chat_id=event.chat_id,
             message_id=event.id,
-            expiry_time=expiry_time  # ← None = Permanent
+            expiry_time=expiry_time
         )
        
         await files_col.insert_one(file_meta.dict())
@@ -192,6 +192,24 @@ def register_handlers(bot):
             await event.edit("🗑️ Link deleted successfully!")
         else:
             await event.answer("❌ You are not authorized to delete this link.", alert=True)
+
+    @bot.on(events.NewMessage(pattern=r'^/help(@\w+)?$'))
+    async def help_handler(event):
+        await event.reply(
+            "Send me a video, audio file, photo or document and I reply with a download link "
+            "and a watch link. Use the **Delete Link** button under a reply to revoke it.\n\n"
+            "/start - start the bot\n/help - this message\n/about - about the bot\n/status - server status"
+        )
+
+    @bot.on(events.NewMessage(pattern=r'^/about(@\w+)?$'))
+    async def about_handler(event):
+        await event.reply("CantarellaBots Media Streamer: download and watch links for Telegram files.\n"
+                          "Channel: @cantarellabots\nDeveloper: @cantarella_wuwa")
+
+    @bot.on(events.NewMessage(pattern=r'^/status(@\w+)?$'))
+    async def status_handler(event):
+        files = await files_col.count_documents({"uploader_id": event.sender_id})
+        await event.reply(f"✅ Server online\n📡 Active transfers: `{len(registry.active)}`\n📁 Your links: `{files}`")
 
     # Admin Commands
     @bot.on(events.NewMessage(pattern='/stats'))

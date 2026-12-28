@@ -128,3 +128,19 @@ def test_range_parsing():
 def test_only_media_renders_inline():
     assert may_render_inline("video/mp4") and may_render_inline("image/png")
     assert not may_render_inline("text/html") and not may_render_inline("image/svg+xml")
+
+
+def test_base_url_and_expiry():
+    from app.database.connection import Settings
+    from app.utils.helpers import expiry_for
+    assert Settings(BASE_URL="example.up.railway.app/").BASE_URL == "https://example.up.railway.app"
+    assert Settings(BASE_URL="http://x.test").BASE_URL == "http://x.test"
+    assert expiry_for(0) is None and expiry_for(2) is not None
+
+
+def test_security_headers_and_no_long_cache(server):
+    _, headers, _ = server.get("/dl/a", method="HEAD")
+    assert headers["cache-control"] == "private, no-cache"
+    assert headers["referrer-policy"] == "same-origin"
+    _, headers, _ = server.get("/admin/stats")
+    assert headers["x-frame-options"] == "DENY"

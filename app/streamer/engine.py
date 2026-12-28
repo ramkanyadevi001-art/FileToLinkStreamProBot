@@ -80,9 +80,9 @@ async def close_fetcher():
         await _fetcher.close()
 
 
-async def _body(fetcher, media, start, end, short_code, tid, ip, internal):
+async def _body(fetcher, media, start, end, short_code, tid, ip, internal, kind):
     # FFmpeg's own reads are not visitor transfers
-    transfer = None if internal else registry.begin(short_code, tid, start, end, media.size, ip)
+    transfer = None if internal else registry.begin(short_code, tid, start, end, media.size, ip, kind)
     parts = fetcher.iter_range(media, start, end, _parallel())
     try:
         while True:
@@ -97,6 +97,10 @@ async def _body(fetcher, media, start, end, short_code, tid, ip, internal):
                 transfer.telegram_wait += ready - waited
                 transfer.client_wait += time.monotonic() - ready
                 transfer.add(len(chunk))
+    except Exception:
+        if transfer:
+            transfer.failed = True
+        raise
     finally:
         await parts.aclose()
         if transfer:
@@ -122,7 +126,8 @@ def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
         "Content-Type": mime_type,
         "Content-Disposition": safe_content_disposition(filename, disposition),
         "ETag": etag,
-        "Cache-Control": "public, max-age=31536000",  # 1 year caching for CDN
+        # Revalidate every time, so a deleted or expired link stops working
+        "Cache-Control": "private, no-cache",
         "Access-Control-Allow-Origin": "*",
         "X-Content-Type-Options": "nosniff",
     }
@@ -144,7 +149,8 @@ def get_streaming_response(fetcher, media: Media, filename: str, mime_type: str,
                                 headers={"Retry-After": "5"})
 
     return StreamingResponse(
-        _body(fetcher, media, start, end, short_code, tid, ip, internal),
+        _body(fetcher, media, start, end, short_code, tid, ip, internal,
+              "download" if request.url.path.startswith("/dl/") else "stream"),
         status_code=status_code,
         headers=headers
     )

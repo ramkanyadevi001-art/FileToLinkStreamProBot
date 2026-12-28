@@ -11,10 +11,12 @@ MB = 1024 * 1024
 
 
 class Transfer:
-    def __init__(self, short_code, tid, start, end, size, ip=""):
+    def __init__(self, short_code, tid, start, end, size, ip="", kind="stream"):
         self.short_code, self.tid, self.ip = short_code, tid, ip
         self.start, self.end, self.size = start, end, size
         self.sent = 0
+        self.kind = kind
+        self.failed = False
         self.began = time.monotonic()
         self.finished = None
         self.telegram_wait = 0.0
@@ -38,7 +40,15 @@ class Transfer:
 
 
     def snapshot(self):
+        elapsed = max(time.monotonic() - self.began, 1e-6)
+        speed = self.speed()
+        remaining = self.end - self.start + 1 - self.sent
         return {
+            "kind": self.kind,
+            "size_mb": round(self.size / MB, 1),
+            "remaining_mb": round(remaining / MB, 1),
+            "average_mbps": round(self.sent / MB / elapsed, 2),
+            "eta_seconds": round(remaining / speed) if speed > 0 else None,
             "code": self.short_code[:4] + "…",
             "sent_mb": round(self.sent / MB, 1),
             "speed_mbps": round(self.speed() / MB, 2),
@@ -51,6 +61,9 @@ class Registry:
     def __init__(self):
         self.active = set()
         self.done = deque()
+        # Since this process started; a restart resets them
+        self.totals = {"downloads_completed": 0, "downloads_stopped": 0, "downloads_failed": 0,
+                       "streams": 0, "bytes_sent": 0}
 
     def begin(self, *args):
         transfer = Transfer(*args)
@@ -65,6 +78,15 @@ class Registry:
         self.active.discard(t)
         self.done.append(t)
         self._prune()
+        self.totals["bytes_sent"] += t.sent
+        if t.kind == "stream":
+            self.totals["streams"] += 1
+        elif t.failed:
+            self.totals["downloads_failed"] += 1
+        elif t.sent == t.end - t.start + 1:
+            self.totals["downloads_completed"] += 1
+        else:
+            self.totals["downloads_stopped"] += 1
         elapsed = max(t.finished - t.began, 1e-6)
         complete = t.sent == t.end - t.start + 1
         logger.info(

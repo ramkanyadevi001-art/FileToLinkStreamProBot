@@ -46,7 +46,6 @@ In production set the same names as service variables.
 | `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID` | required |
 | `MONGODB_URI`, `BASE_URL`, `CHANNEL_ID`, `FORCE_SUB_CHANNELS` | database, links, logging |
 | `ADMIN_PASSWORD` (`ADMIN_USERNAME`) | the `/admin` panel stays disabled until this is set |
-| `TG_CONNECTIONS` | parallel Telegram connections per data center, 1-8 (default 1) |
 | `STREAM_PARALLEL`, `MAX_TG_REQUESTS`, `CHUNK_CACHE_MB` | download engine tuning |
 | `MAX_ACTIVE_STREAMS`, `MAX_STREAMS_PER_IP`, `MAX_REMUX` | load limits |
 
@@ -70,6 +69,9 @@ Copy and paste these to [@BotFather](https://t.me/BotFather) to set up your bot'
 
 ```text
 start - Start the bot
+help - How to use
+about - About the bot
+status - Server status
 stats - View bot statistics (Admin Only)
 broadcast - Broadcast message (Admin Only)
 ban - Ban a user (Admin Only)
