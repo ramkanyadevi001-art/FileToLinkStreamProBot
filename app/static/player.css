@@ -125,3 +125,9 @@ footer { text-align: center; color: var(--muted); margin-top: 24px; font-size: 1
     .player:fullscreen .center-controls { margin-top: -10px; }
 }
 .player.audio-only { aspect-ratio: auto; height: 260px; }
+
+.playlist summary { cursor: pointer; margin-top: 12px; font-weight: 600; }
+.playlist ol { max-height: 260px; overflow: auto; margin: 8px 0 0; padding-left: 28px; }
+.playlist li { margin: 6px 0; }
+.playlist a:not(.btn) { color: inherit; text-decoration: none; }
+.playlist a[aria-current] { font-weight: 700; text-decoration: underline; }
